@@ -106,7 +106,7 @@ func (b *blockingProvider) FetchMatchDetails(ctx context.Context, _ uint64) (*mo
 func TestScheduleStopsMidRequestOnCancel(t *testing.T) {
 	provider := &blockingProvider{inRequest: make(chan struct{})}
 	provider.pages = map[uint64][]models.PublicMatch{
-		0: {{MatchID: 1, GameMode: gameModeTurbo, Duration: minimumTurboGameDurationSeconds}},
+		0: {{MatchID: 1, GameMode: gameModeTurbo, Duration: minimumDurationSeconds[gameModeTurbo]}},
 	}
 	s := NewScraper(&fakeRepo{}, provider)
 	s.delay = 0

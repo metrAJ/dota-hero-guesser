@@ -2,6 +2,7 @@ package opendota
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,15 +11,29 @@ import (
 
 func TestFetchHeroesRejectsNon200(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, "slow down", http.StatusTooManyRequests)
+		http.Error(w, "boom", http.StatusInternalServerError)
 	}))
 	defer srv.Close()
 
 	client := NewOpenDotaClient()
 	client.baseURL = srv.URL
 	_, err := client.FetchHeroes(context.Background())
-	if err == nil || !strings.Contains(err.Error(), "429") {
+	if err == nil || !strings.Contains(err.Error(), "500") || errors.Is(err, ErrRateLimited) {
 		t.Fatalf("FetchHeroes() error = %v", err)
+	}
+}
+
+func TestRateLimitIsReportedAsErrRateLimited(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "slow down", http.StatusTooManyRequests)
+	}))
+	defer srv.Close()
+
+	client := NewOpenDotaClient()
+	client.baseURL = srv.URL
+	_, err := client.FetchPublicMatches(context.Background(), 0)
+	if !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("FetchPublicMatches() error = %v, want ErrRateLimited", err)
 	}
 }
 
