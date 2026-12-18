@@ -2,107 +2,178 @@ package repository
 
 import (
 	"context"
+	"testing"
+
 	"doproj/internal/config"
 	"doproj/internal/database"
 	"doproj/internal/models"
-	"testing"
+
+	"gorm.io/gorm"
 )
 
-func TestGetItemsByIDs(t *testing.T) {
-	ctx := context.Background()
+// These are integration tests against a real, seeded PostgreSQL database.
+// They are skipped unless the DB_* / REDIS_ADDR / JWT_SECRET environment is set.
+
+func openTestRepo(t *testing.T) (*GormRepo, *gorm.DB) {
+	t.Helper()
 	cfg, err := config.LoadConfig()
 	if err != nil {
-		t.Fatalf("Failed to load config: %v", err)
+		t.Skipf("config unavailable: %v", err)
 	}
-	db := database.InitDB(cfg)
-	repo := NewGormRepo(db)
-	itemIDs := []int64{108, 34, 77}
-	items, err := repo.GetItemsByIDs(ctx, itemIDs)
-
+	db, err := database.InitDB(cfg)
 	if err != nil {
-		t.Fatalf("Got error : %v", err)
+		t.Skipf("database unavailable: %v", err)
 	}
-	if len(items) != len(itemIDs) {
-		t.Errorf("Expected %d items, got %d", len(itemIDs), len(items))
-	}
-	t.Logf("Successfully fetched items:")
-	for _, item := range items {
-		t.Logf(" - ID: %d, Name: %s", item.ID, item.Name)
-	}
+	return NewGormRepo(db), db
+}
 
+func TestGetItemsByIDsKeepsOrder(t *testing.T) {
+	ctx := context.Background()
+	repo, db := openTestRepo(t)
+
+	var ids []int64
+	if err := db.Model(&models.Item{}).Order("id DESC").Limit(3).Pluck("id", &ids).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(ids) == 0 {
+		t.Skip("no items seeded")
+	}
+	items, err := repo.GetItemsByIDs(ctx, append(ids, -1))
+	if err != nil {
+		t.Fatalf("GetItemsByIDs: %v", err)
+	}
+	if len(items) != len(ids) {
+		t.Fatalf("got %d items, want %d (unknown IDs are skipped)", len(items), len(ids))
+	}
+	for i, item := range items {
+		if int64(item.ID) != ids[i] {
+			t.Fatalf("item %d has ID %d, want %d", i, item.ID, ids[i])
+		}
+	}
 }
 
 func TestGameFlow(t *testing.T) {
 	ctx := context.Background()
-	//Conection
-	cfg, err := config.LoadConfig()
-	if err != nil {
-		t.Fatalf("Failed to load config: %v", err)
+	repo, db := openTestRepo(t)
+
+	testUser := models.User{Username: "test_user_repo", Password: "test_password"}
+	cleanup := func() {
+		var stale models.User
+		if db.Where("username = ?", testUser.Username).First(&stale).Error == nil {
+			db.Where("user_id = ?", stale.ID).Delete(&models.UserHistory{})
+			db.Delete(&stale)
+		}
 	}
-	db := database.InitDB(cfg)
-	repo := NewGormRepo(db)
-	// Temp user
-	testUser := models.User{
-		Username: "test_user",
-		Password: "test_password",
-	}
-	// Delete if prev test crashed
-	db.Where("username = ?", testUser.Username).Delete(&models.User{})
-	// Create tets user
+	cleanup() // in case an earlier run crashed
 	if err := db.Create(&testUser).Error; err != nil {
-		t.Fatalf("Could not create test user: %v", err)
+		t.Fatalf("create test user: %v", err)
 	}
-	// Cleaning
-	defer func() {
-		t.Log("Cleaning test user data")
-		db.Where("user_id = ?", testUser.ID).Delete(&models.UserHistory{})
-		db.Delete(&testUser)
-	}()
+	t.Cleanup(cleanup)
 
-	// Get 1st game
-	history1, puzzle1, err := repo.GetGameRound(ctx, testUser.ID)
+	round, puzzle, err := repo.GetGameRound(ctx, testUser.ID)
 	if err != nil {
-		t.Fatalf("Failed to get unplayed puzzle: %v", err)
+		t.Skipf("no puzzle available: %v", err)
 	}
-	if history1.Status != models.StatusPlaying || history1.Attempts != 0 {
-		t.Errorf("Expected new game status to be 'playing' with 0 aaempts, BUT got status '%s' with %d attempts", history1.Status, history1.Attempts)
-	} else {
-		t.Logf("New game started. Puzzle ID : %d, Status: %s, Attempts: %d", puzzle1.ID, history1.Status, history1.Attempts)
-	}
-	// Simulating wrong attempts
-	repo.IncrementAttempts(ctx, history1.ID)
-	repo.IncrementAttempts(ctx, history1.ID)
-	// Verify the database records
-	updatedHistory, _, err := repo.GetActiveRoundByID(ctx, testUser.ID, history1.ID)
-	if err != nil {
-		t.Fatalf("Failed to fetch active round: %v", err)
-	}
-	if updatedHistory.Attempts != 2 {
-		t.Errorf("Expected 2 attempts, got %d", updatedHistory.Attempts)
-	} else {
-		t.Log("Database correctly tracked 2 attempts.")
-	}
-	// Simulate Correct answer
-	err = repo.CompleteRound(ctx, testUser.ID, history1.ID, models.StatusWon)
-	if err != nil {
-		t.Fatalf("Failed to complete round: %v", err)
-	}
-	t.Log("Player correctly guessed the hero.")
-
-	// Verify history record
-	var updatedUser models.User
-	db.First(&updatedUser, testUser.ID)
-	if updatedUser.Wins != 1 {
-		t.Errorf("Expected wins count to be 1, but got %d", updatedUser.Wins)
-	} else {
-		t.Logf("User wins count correctly updated to %d", updatedUser.Wins)
+	if round.Status != models.StatusPlaying || round.Attempts != 0 {
+		t.Fatalf("new round = status %q, %d attempts", round.Status, round.Attempts)
 	}
 
-	var finalHistory models.UserHistory
-	db.First(&finalHistory, history1.ID)
-	if finalHistory.Status != models.StatusWon {
-		t.Errorf("Expected history status 'won', but got '%s'", finalHistory.Status)
-	} else {
-		t.Logf("Victory status saved correctly")
+	again, _, err := repo.GetGameRound(ctx, testUser.ID)
+	if err != nil || again.ID != round.ID {
+		t.Fatalf("second GetGameRound = %v, %v; want the same round %d", again, err, round.ID)
+	}
+
+	wrong := func(h *models.UserHistory, _ *models.Puzzle) (string, int) {
+		return models.StatusPlaying, h.Attempts + 1
+	}
+	for i := 0; i < 2; i++ {
+		if _, _, applied, err := repo.SettleRound(ctx, testUser.ID, round.ID, wrong); err != nil || !applied {
+			t.Fatalf("wrong guess %d: applied=%v err=%v", i+1, applied, err)
+		}
+	}
+
+	win := func(h *models.UserHistory, p *models.Puzzle) (string, int) {
+		if p.ID != puzzle.ID {
+			t.Errorf("settle got puzzle %d, want %d", p.ID, puzzle.ID)
+		}
+		return models.StatusWon, h.Attempts
+	}
+	settled, _, applied, err := repo.SettleRound(ctx, testUser.ID, round.ID, win)
+	if err != nil || !applied {
+		t.Fatalf("winning guess: applied=%v err=%v", applied, err)
+	}
+	if settled.Status != models.StatusWon || settled.Attempts != 2 {
+		t.Fatalf("settled round = status %q, %d attempts", settled.Status, settled.Attempts)
+	}
+
+	// A repeated guess on a finished round must not count twice.
+	if _, _, applied, err := repo.SettleRound(ctx, testUser.ID, round.ID, win); err != nil || applied {
+		t.Fatalf("repeat guess: applied=%v err=%v", applied, err)
+	}
+
+	var updated models.User
+	if err := db.First(&updated, testUser.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if updated.Wins != 1 || updated.Losses != 0 {
+		t.Fatalf("user stats = %d wins, %d losses; want 1, 0", updated.Wins, updated.Losses)
+	}
+}
+
+func TestFinishMultiplayerMatchCountsOnce(t *testing.T) {
+	ctx := context.Background()
+	repo, db := openTestRepo(t)
+
+	names := []string{"test_duel_a", "test_duel_b"}
+	cleanup := func() {
+		var ids []uint
+		db.Model(&models.User{}).Where("username IN ?", names).Pluck("id", &ids)
+		if len(ids) > 0 {
+			db.Unscoped().Where("player1_id IN ? OR player2_id IN ?", ids, ids).Delete(&models.MultiplayerMatch{})
+			db.Where("id IN ?", ids).Delete(&models.User{})
+		}
+	}
+	cleanup()
+	t.Cleanup(cleanup)
+	a := models.User{Username: names[0], Password: "x"}
+	b := models.User{Username: names[1], Password: "x"}
+	if err := db.Create(&a).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&b).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	puzzle, err := repo.FindUnplayedMutualPuzzle(ctx, a.ID, b.ID)
+	if err != nil {
+		t.Skipf("no puzzle available: %v", err)
+	}
+	match := &models.MultiplayerMatch{Player1ID: a.ID, Player2ID: b.ID, PuzzleID: puzzle.ID, Status: models.StatusPlaying}
+	if err := repo.CreateMultiplayerMatch(ctx, match); err != nil {
+		t.Fatal(err)
+	}
+
+	// The puzzle is now taken for both players.
+	if again, err := repo.FindUnplayedMutualPuzzle(ctx, a.ID, b.ID); err == nil && again.ID == puzzle.ID {
+		t.Fatalf("puzzle %d offered again after being used in a duel", puzzle.ID)
+	}
+
+	match.Status = models.StatusCompleted
+	match.WinnerID = a.ID
+	for i := 0; i < 2; i++ {
+		if err := repo.FinishMultiplayerMatch(ctx, match); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var gotA, gotB models.User
+	db.First(&gotA, a.ID)
+	db.First(&gotB, b.ID)
+	if gotA.Wins != 1 || gotA.Losses != 0 || gotB.Wins != 0 || gotB.Losses != 1 {
+		t.Fatalf("stats a=%d/%d b=%d/%d, want 1/0 and 0/1", gotA.Wins, gotA.Losses, gotB.Wins, gotB.Losses)
+	}
+	var stored models.MultiplayerMatch
+	db.First(&stored, match.ID)
+	if stored.Status != models.StatusCompleted || stored.WinnerID != a.ID {
+		t.Fatalf("stored match = %q winner %d", stored.Status, stored.WinnerID)
 	}
 }

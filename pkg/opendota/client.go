@@ -1,136 +1,139 @@
 package opendota
 
 import (
+	"bytes"
 	"context"
 	"doproj/internal/models"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"time"
 )
 
 const (
 	apiBaseURL      = "https://api.opendota.com"
 	ImageCDNBaseURL = "https://cdn.cloudflare.steamstatic.com"
+	// Item constants and parsed match details are each well over 1 MiB.
+	maxResponseBytes = 32 << 20
 )
 
 type OpenDotaClient struct {
 	httpClient *http.Client
+	baseURL    string
 }
 
 func NewOpenDotaClient() *OpenDotaClient {
 	return &OpenDotaClient{
-		httpClient: &http.Client{},
+		httpClient: &http.Client{Timeout: 15 * time.Second},
+		baseURL:    apiBaseURL,
 	}
 }
 
-func (c *OpenDotaClient) FetchHeroes(ctx context.Context) ([]models.Hero, error) {
-	// Making Request
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, apiBaseURL+"/api/constants/heroes", nil)
+func (c *OpenDotaClient) get(ctx context.Context, path string) ([]byte, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path, nil)
 	if err != nil {
-		return nil, fmt.Errorf("http.NewRequestWithContext: %w", err)
+		return nil, fmt.Errorf("build request: %w", err)
 	}
-	// Executing Request
+	request.Header.Set("Accept", "application/json")
 	response, err := c.httpClient.Do(request)
-	// Closing handlers
 	if err != nil {
-		return nil, fmt.Errorf("httpClient.Do: %w", err)
+		return nil, fmt.Errorf("request %s: %w", path, err)
 	}
-	defer func() {
-		_ = response.Body.Close()
-	}()
-	// Reading Response
-	body, err := io.ReadAll(response.Body)
+	defer response.Body.Close()
+	// Read one byte past the limit so an oversized body is reported instead of
+	// being silently truncated into invalid JSON.
+	body, err := io.ReadAll(io.LimitReader(response.Body, maxResponseBytes+1))
 	if err != nil {
-		return nil, fmt.Errorf("io.ReadAll: %w", err)
+		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
-	// Parsing Response
-	var resp FetchHeroesResponse = make(FetchHeroesResponse)
+	if response.StatusCode != http.StatusOK {
+		snippet := body
+		if len(snippet) > 200 {
+			snippet = snippet[:200]
+		}
+		return nil, fmt.Errorf("opendota status %d: %s", response.StatusCode, bytes.TrimSpace(snippet))
+	}
+	if len(body) > maxResponseBytes {
+		return nil, fmt.Errorf("opendota response for %s exceeds %d bytes", path, maxResponseBytes)
+	}
+	return body, nil
+}
+
+func (c *OpenDotaClient) FetchHeroes(ctx context.Context) ([]models.Hero, error) {
+	body, err := c.get(ctx, "/api/constants/heroes")
+	if err != nil {
+		return nil, err
+	}
+	var resp FetchHeroesResponse
 	if err := json.Unmarshal(body, &resp); err != nil {
-		return nil, fmt.Errorf("json.Unmarshal: %w", err)
+		return nil, fmt.Errorf("decode heroes: %w", err)
 	}
-	// Mapping to internal model
 	mappedHeroes := make([]models.Hero, 0, len(resp))
 	for _, hero := range resp {
-		hero := models.Hero{
+		if hero.ID == 0 {
+			continue
+		}
+		mappedHeroes = append(mappedHeroes, models.Hero{
 			ID:       hero.ID,
 			Name:     hero.Name,
 			ImageURL: ImageCDNBaseURL + hero.ImageURL,
 			Type:     hero.Type,
-		}
-		mappedHeroes = append(mappedHeroes, hero)
+		})
 	}
 	return mappedHeroes, nil
 }
 
 func (c *OpenDotaClient) FetchItems(ctx context.Context) ([]models.Item, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, apiBaseURL+"/api/constants/items", nil)
+	body, err := c.get(ctx, "/api/constants/items")
 	if err != nil {
-		return nil, fmt.Errorf("http.NewRequestWithContext: %w", err)
+		return nil, err
 	}
-	response, err := c.httpClient.Do(request)
-	if err != nil {
-		return nil, fmt.Errorf("httpClient.Do: %w", err)
-	}
-	defer func() {
-		_ = response.Body.Close()
-	}()
-	body, err := io.ReadAll(response.Body)
-	if err != nil {
-		return nil, fmt.Errorf("io.ReadAll: %w", err)
-	}
-	var resp FetchItemsResponse = make(FetchItemsResponse)
+	var resp FetchItemsResponse
 	if err := json.Unmarshal(body, &resp); err != nil {
-		return nil, fmt.Errorf("json.Unmarshal: %w", err)
+		return nil, fmt.Errorf("decode items: %w", err)
 	}
 	mappedItems := make([]models.Item, 0, len(resp))
 	for _, item := range resp {
-		item := models.Item{
+		if item.ID == 0 {
+			continue
+		}
+		mappedItems = append(mappedItems, models.Item{
 			ID:       item.ID,
 			Name:     item.Name,
 			ImageURL: ImageCDNBaseURL + item.ImageURL,
-		}
-		mappedItems = append(mappedItems, item)
+		})
 	}
 	return mappedItems, nil
 }
 
-func (c *OpenDotaClient) FetchPublicMatches(ctx context.Context) ([]models.PublicMatch, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, apiBaseURL+"/api/publicMatches", nil)
-	if err != nil {
-		return nil, fmt.Errorf("http.NewRequestWithContext: %w", err)
+func (c *OpenDotaClient) FetchPublicMatches(ctx context.Context, lessThan uint64) ([]models.PublicMatch, error) {
+	path := "/api/publicMatches"
+	if lessThan > 0 {
+		path = fmt.Sprintf("%s?less_than_match_id=%d", path, lessThan)
 	}
-	response, err := c.httpClient.Do(request)
+	body, err := c.get(ctx, path)
 	if err != nil {
-		return nil, fmt.Errorf("httpClient.Do: %w", err)
+		return nil, err
 	}
-	defer func() {
-		_ = response.Body.Close()
-	}()
-	// Decoding directly to struct
 	var matches []models.PublicMatch
-	if err := json.NewDecoder(response.Body).Decode(&matches); err != nil {
-		return nil, fmt.Errorf("json.Decode: %w", err)
+	if err := json.Unmarshal(body, &matches); err != nil {
+		return nil, fmt.Errorf("decode public matches: %w", err)
 	}
 	return matches, nil
 }
 
-func (c *OpenDotaClient) FetchMatchDetales(ctx context.Context, matchID uint64) (*models.MatchDetailsResponse, error) {
-	url := fmt.Sprintf("%s/api/matches/%d", apiBaseURL, matchID)
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+func (c *OpenDotaClient) FetchMatchDetails(ctx context.Context, matchID uint64) (*models.MatchDetailsResponse, error) {
+	body, err := c.get(ctx, fmt.Sprintf("/api/matches/%d", matchID))
 	if err != nil {
-		return nil, fmt.Errorf("http.NewRequestWithContext: %w", err)
+		return nil, err
 	}
-	response, err := c.httpClient.Do(request)
-	if err != nil {
-		return nil, fmt.Errorf("httpClient.Do: %w", err)
-	}
-	defer func() {
-		_ = response.Body.Close()
-	}()
 	var matchDetails models.MatchDetailsResponse
-	if err := json.NewDecoder(response.Body).Decode(&matchDetails); err != nil {
-		return nil, fmt.Errorf("json.Decode: %w", err)
+	if err := json.Unmarshal(body, &matchDetails); err != nil {
+		return nil, fmt.Errorf("decode match %d: %w", matchID, err)
+	}
+	if matchDetails.MatchID == 0 {
+		return nil, fmt.Errorf("opendota match %d was empty", matchID)
 	}
 	return &matchDetails, nil
 }

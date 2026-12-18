@@ -1,6 +1,6 @@
 package opendota
 
-// A subset of fields that are required for the downstream logic.
+// Hero and Item hold the subset of OpenDota constants fields the game uses.
 type Hero struct {
 	ID       uint   `json:"id"`
 	Name     string `json:"localized_name"`
@@ -13,5 +13,5 @@ type Item struct {
 	ImageURL string `json:"img"`
 }
 
-type FetchHeroesResponse map[string]Hero // id -> hero]
-type FetchItemsResponse map[string]Item  // id -> item]
+type FetchHeroesResponse map[string]Hero // hero id -> hero
+type FetchItemsResponse map[string]Item  // item key name -> item
