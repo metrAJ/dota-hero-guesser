@@ -136,3 +136,49 @@ func TestSeedPuzzlesStopsAtPageLimit(t *testing.T) {
 		t.Fatalf("fetched %d pages, want %d", provider.pageCalls, maxPagesPerRun)
 	}
 }
+
+func TestNextPageCursorJumpsBackOverEmptyPages(t *testing.T) {
+	lessThan, skip := nextPageCursor(1_000_000, 0, true)
+	if lessThan != 1_000_000 || skip != 0 {
+		t.Fatalf("after a useful page: %d, %d", lessThan, skip)
+	}
+	lessThan, skip = nextPageCursor(1_000_000, 0, false)
+	if lessThan != 1_000_000-initialSkipMatchIDs || skip != initialSkipMatchIDs {
+		t.Fatalf("first empty page: %d, %d", lessThan, skip)
+	}
+	_, skip = nextPageCursor(900_000, skip, false)
+	if skip != 2*initialSkipMatchIDs {
+		t.Fatalf("second empty page should double the gap, got %d", skip)
+	}
+	_, skip = nextPageCursor(900_000, maxSkipMatchIDs, false)
+	if skip != maxSkipMatchIDs {
+		t.Fatalf("gap should stop growing at %d, got %d", maxSkipMatchIDs, skip)
+	}
+	if lessThan, _ = nextPageCursor(100, maxSkipMatchIDs, false); lessThan != 1 {
+		t.Fatalf("cursor must not underflow, got %d", lessThan)
+	}
+}
+
+func TestSeedPuzzlesSkipsPastEventGames(t *testing.T) {
+	long := minimumDurationSeconds[gameModeTurbo]
+	event := models.PublicMatch{GameMode: 19, Duration: long}
+	page := func(id uint64, m models.PublicMatch) []models.PublicMatch {
+		m.MatchID = id
+		return []models.PublicMatch{m}
+	}
+	provider := &fakeProvider{pages: map[uint64][]models.PublicMatch{
+		0:               page(100_000, event),
+		100_000 - 5_000: page(94_000, event),
+		94_000 - 10_000: page(83_000, models.PublicMatch{GameMode: gameModeTurbo, Duration: long}),
+	}}
+	repo := &fakeRepo{}
+	s := NewScraper(repo, provider)
+	s.delay = 0
+
+	if err := s.SeedPuzzles(context.Background(), 5); err != nil {
+		t.Fatal(err)
+	}
+	if len(repo.puzzles) != 2 || repo.puzzles[0].MatchID != 83_000 {
+		t.Fatalf("puzzles = %+v, want the Turbo match found after two jumps", repo.puzzles)
+	}
+}
