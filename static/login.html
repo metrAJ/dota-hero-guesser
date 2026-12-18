@@ -1,42 +1,51 @@
 <!DOCTYPE html>
-<html lang="uk">
+<html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Dota Guesser</title>
-    
+
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@300;400;500;700&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@300;400;500;700&family=Roboto+Condensed:wght@400;700&family=Cinzel:wght@600;800&display=swap" rel="stylesheet">
     <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200" rel="stylesheet" />
     <link rel="stylesheet" href="/static/css/style.css">
+    <link rel="stylesheet" href="/static/css/game.css">
+    <link rel="stylesheet" href="/static/css/home.css">
 </head>
-<body>
-    <div class="view active" style="justify-content: center;">
-        <div class="card auth-container">
-            <h1><span class="material-icon">sports_esports</span> Dota Guesser</h1>
-            <p style="color: var(--md-sys-color-on-surface-variant); margin-bottom: 24px;">Please authorise to continue</p>
-            
-            <div class="input-group">
-                <input type="text" id="username" placeholder="Username" autocomplete="off">
-            </div>
-            <div class="input-group">
-                <input type="password" id="password" placeholder="Password">
-            </div>
-            
-            <div id="auth-message" class="message"></div>
-            
+<body class="pick-screen auth-screen">
+    <div class="pick-backdrop" aria-hidden="true"></div>
+    <div class="hero-strip" id="hero-strip" aria-hidden="true"></div>
+
+    <main class="auth-wrap">
+        <form class="gold-panel auth-card" onsubmit="event.preventDefault(); handleLogin();">
+            <div class="brand-emblem"><span class="material-icon">sports_esports</span></div>
+            <h1 class="brand-title">Dota Guesser</h1>
+            <p class="auth-subtitle">Guess the hero from a real match build</p>
+
+            <label class="gold-field">
+                <span class="material-icon" aria-hidden="true">person</span>
+                <input type="text" id="username" aria-label="Username" placeholder="Username" autocomplete="username" autofocus>
+            </label>
+            <label class="gold-field">
+                <span class="material-icon" aria-hidden="true">lock</span>
+                <input type="password" id="password" aria-label="Password" placeholder="Password" autocomplete="current-password">
+            </label>
+
+            <div id="auth-message" class="message auth-message"></div>
+
             <div class="auth-actions">
-                <button class="btn btn-primary" onclick="handleLogin()">
-                    <span class="material-icon">login</span> Login
+                <button type="submit" class="btn gold-btn">
+                    <span class="material-icon">login</span> Log in
                 </button>
-                <button class="btn btn-tonal" onclick="handleRegister()">
-                    <span class="material-icon">person_add</span> Register
+                <button type="button" class="btn pick-btn-ghost" onclick="handleRegister()">
+                    <span class="material-icon">person_add</span> Create account
                 </button>
             </div>
-        </div>
-    </div>
-    
-     <script src="/static/js/app.js"></script>
+            <p class="auth-hint">New account: username of 3–20 letters, numbers or _; password of 8+ characters with upper and lower case, a number and a symbol.</p>
+        </form>
+    </main>
+
+    <script src="/static/js/app.js"></script>
 </body>
 </html>

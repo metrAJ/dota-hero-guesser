@@ -1,408 +1,633 @@
 const API_BASE = window.location.origin;
 const token = localStorage.getItem('token');
 
+const ATTRIBUTE_NAMES = { str: 'Strength', agi: 'Agility', int: 'Intelligence', all: 'Universal' };
+const ATTRIBUTE_CONTAINERS = {
+    str: 'strength-heroes',
+    agi: 'agility-heroes',
+    int: 'intelligence-heroes',
+    all: 'universal-heroes'
+};
+
 let duelSocket = null;
 let selectedHeroID = null;
-let allHeroesList = []; 
+let allHeroesList = [];
+let reconnectAttempted = false;
+let leavingOnPurpose = false;
+let gameOver = false;
+let countdownTimer = null;
 
-let globalP1Wrong = []; 
-let globalP2Wrong = [];
-let myPlayerName = null;   // <--- Changed to Name
+let myWrongGuesses = [];
+let opponentWrongGuesses = [];
+let myPlayerName = null;
 let opponentName = null;
 
+// Pool state for the current phase; refreshPool() turns it into card states.
+let attributeHint = null;
+let guessLocked = false;
+let queueTimer = null;
+
+// Duel hint schedule (mirrors the server's backpack/outcome/attribute phases).
+const BACKPACK_ROUND = 4;
+const OUTCOME_ROUND = 5;
+const ATTRIBUTE_ROUND = 6;
 
 window.onload = async () => {
     if (!token) {
         window.location.href = '/login';
         return;
     }
-    
-    // 1. FORCE CSS OVERRIDE: Guarantee the Queue shows and the Game is hidden on load
-    const queue = document.getElementById('queue-view');
-    const game = document.getElementById('game-view');
-    if (queue) queue.style.display = 'flex';
-    if (game) game.style.display = 'none'; 
-
+    GameSounds.init(['matchFound', 'wrong', 'oppMiss']);
+    HeroSearch.init({
+        pool: '#heroes',
+        enabled: () => isArenaVisible() && !gameOver && !guessLocked
+    });
+    showQueue();
     await fetchHeroes();
     startMatchmaking();
 };
 
-// --- 1. HERO UI LOGIC (Bulletproof & Fuzzy Matching) ---
+window.addEventListener('beforeunload', () => { leavingOnPurpose = true; });
+
+function escapeHtml(value) {
+    return String(value ?? '').replace(/[&<>"']/g, ch => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    }[ch]));
+}
+
+function showQueue(statusText) {
+    const queue = document.getElementById('queue-view');
+    const game = document.getElementById('game-view');
+    if (queue) queue.style.display = 'flex';
+    if (game) game.style.display = 'none';
+    const statusEl = document.getElementById('queue-status');
+    if (statusEl && statusText) statusEl.textContent = statusText;
+    startQueueTimer();
+}
+
+function showArena() {
+    const queue = document.getElementById('queue-view');
+    const game = document.getElementById('game-view');
+    if (queue) queue.style.display = 'none';
+    if (game) game.style.display = 'flex';
+    stopQueueTimer();
+}
+
+function isArenaVisible() {
+    const game = document.getElementById('game-view');
+    return !!game && game.style.display !== 'none' && game.style.display !== '';
+}
+
+function startQueueTimer() {
+    if (queueTimer) return;
+    const el = document.getElementById('queue-timer');
+    const started = Date.now();
+    const render = () => {
+        const secs = Math.floor((Date.now() - started) / 1000);
+        if (el) el.textContent = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
+    };
+    render();
+    queueTimer = setInterval(render, 1000);
+}
+
+function stopQueueTimer() {
+    clearInterval(queueTimer);
+    queueTimer = null;
+}
+
+function setGameMessage(text) {
+    const msgEl = document.getElementById('game-message');
+    if (msgEl) msgEl.textContent = text;
+}
+
+function fleeMatch() {
+    leavingOnPurpose = true;
+    window.location.href = '/';
+}
+
+// ---- heroes ----
+
 async function fetchHeroes() {
     try {
         const res = await fetch(`${API_BASE}/heroes`);
-        const heroes = await res.json();
-        
-        allHeroesList = heroes; 
-        console.log(`📡 Database sent ${heroes.length} heroes.`); // DEBUG LOG
+        if (!res.ok) throw new Error(`status ${res.status}`);
+        allHeroesList = await res.json();
+        allHeroesList.sort((a, b) => a.name.localeCompare(b.name));
 
-        // Get exactly the containers we need
-        const containers = {
-            'Strength': document.getElementById('strength-heroes'),
-            'Agility': document.getElementById('agility-heroes'),
-            'Intelligence': document.getElementById('intelligence-heroes'),
-            'Universal': document.getElementById('universal-heroes')
-        };
-
-        // SAFETY CHECK: Are the HTML elements actually on the page?
-        if (!containers['Strength'] || !containers['Agility']) {
-            console.error("❌ HTML ERROR: JavaScript cannot find <div id='strength-heroes'> in your duel.html! Did it get deleted?");
-            return;
-        }
-
-        Object.values(containers).forEach(c => { if(c) c.innerHTML = ''; });
-
-        let heroCount = 0;
-        heroes.forEach(h => {
-            const img = document.createElement('img');
-            img.src = h.image_url || h.ImageURL || h.image || `/static/images/heroes/${h.id || h.ID}.png`; 
-            img.className = 'hero-img';
-            img.id = `hero-img-${h.id}`;
-            img.onclick = () => selectHero(h.id);
-            
-            // Try Fuzzy Match First
-            const attr = String(h.type || "").toLowerCase();
-            let targetId = '';
-            if (attr.includes('str')) targetId = 'strength-heroes';
-            else if (attr.includes('agi')) targetId = 'agility-heroes';
-            else if (attr.includes('int')) targetId = 'intelligence-heroes';
-            else if (attr.includes('uni') || attr.includes('all')) targetId = 'universal-heroes';
-            
-            if (targetId && document.getElementById(targetId)) {
-                document.getElementById(targetId).appendChild(img);
-                heroCount++;
-            } else if (containers[h.type]) {
-                // Strict Match Fallback
-                containers[h.type].appendChild(img);
-                heroCount++;
-            } else {
-                console.warn(`Could not figure out where to put hero: ${h.name || h.id} with type: ${h.type}`);
-            }
+        Object.values(ATTRIBUTE_CONTAINERS).forEach(id => {
+            const c = document.getElementById(id);
+            if (c) c.innerHTML = '';
         });
-        console.log(`✅ Successfully loaded ${heroCount} heroes into the DOM.`);
+        allHeroesList.forEach(h => {
+            const container = document.getElementById(ATTRIBUTE_CONTAINERS[h.type]);
+            if (!container) return;
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'hero-card';
+            btn.id = `hero-card-${h.id}`;
+            btn.dataset.heroId = h.id;
+            btn.dataset.name = h.name.toLowerCase();
+            btn.title = h.name;
+
+            const img = document.createElement('img');
+            img.src = h.image_url;
+            img.className = 'hero-img';
+            img.alt = h.name;
+            img.loading = 'lazy';
+            btn.appendChild(img);
+
+            const label = document.createElement('span');
+            label.className = 'hero-card-name';
+            label.textContent = h.name;
+            btn.appendChild(label);
+
+            btn.onclick = () => selectHero(h.id);
+            container.appendChild(btn);
+        });
+        refreshPool();
     } catch (e) {
-        console.error("❌ Failed to fetch heroes:", e);
+        console.error('Failed to fetch heroes:', e);
     }
 }
 
-function getHeroImageUrl(id) {
-    const hero = allHeroesList.find(h => h.id === parseInt(id));
-    return hero ? (hero.image_url || hero.ImageURL || '') : '';
+function heroById(id) {
+    return allHeroesList.find(h => h.id === Number(id));
+}
+
+function heroImageUrl(id) {
+    return heroById(id)?.image_url || '';
+}
+
+// refreshPool applies misses, the attribute hint and the lock to every card.
+function refreshPool() {
+    const mine = new Set(myWrongGuesses.map(Number));
+    const theirs = new Set(opponentWrongGuesses.map(Number));
+
+    for (const [attr, containerId] of Object.entries(ATTRIBUTE_CONTAINERS)) {
+        const card = document.getElementById(containerId)?.closest('.hero-group-card');
+        if (card) card.classList.toggle('ruled-out', !!attributeHint && attr !== attributeHint);
+    }
+
+    document.querySelectorAll('.hero-card').forEach(btn => {
+        const id = Number(btn.dataset.heroId);
+        const hero = heroById(id);
+        const byMe = mine.has(id);
+        const byOpp = theirs.has(id) && !byMe;
+        const ruledOut = !!attributeHint && hero?.type !== attributeHint;
+        btn.classList.toggle('guessed', byMe || byOpp);
+        btn.classList.toggle('by-opponent', byOpp);
+        btn.disabled = byMe || byOpp || ruledOut || guessLocked || gameOver;
+        btn.title = hero ? hero.name + (byMe ? ' (your miss)' : byOpp ? " (opponent's miss)" : '') : '';
+        if (btn.disabled && Number(selectedHeroID) === id && !guessLocked) clearSelection();
+    });
+
+    const pool = document.getElementById('heroes');
+    if (pool) pool.classList.toggle('pool-locked', guessLocked);
+    HeroSearch.apply();
 }
 
 function selectHero(id) {
-    document.querySelectorAll('.hero-img').forEach(img => img.classList.remove('selected'));
-    const img = document.getElementById(`hero-img-${id}`);
-    
-    if (img && !img.classList.contains('eliminated')) {
-        img.classList.add('selected');
-        selectedHeroID = id;
-        const submitBtn = document.getElementById('submit');
-        if (submitBtn) submitBtn.disabled = false;
+    const card = document.getElementById(`hero-card-${id}`);
+    const hero = heroById(id);
+    if (!card || card.disabled || !hero) return;
+
+    document.querySelectorAll('.hero-card').forEach(el => el.classList.remove('selected'));
+    card.classList.add('selected');
+    selectedHeroID = id;
+    const submitBtn = document.getElementById('submit');
+    if (submitBtn) submitBtn.disabled = false;
+
+    const img = document.getElementById('selected-hero-img');
+    const placeholder = document.getElementById('selected-placeholder');
+    const name = document.getElementById('selected-hero-name');
+    const panel = document.getElementById('selected-hero');
+    const gem = document.getElementById('selected-attr');
+    if (img) { img.src = hero.image_url; img.alt = hero.name; img.hidden = false; }
+    if (placeholder) placeholder.hidden = true;
+    if (name) name.textContent = hero.name;
+    if (gem) gem.className = `attr-gem attr-${hero.type}`;
+    if (panel) {
+        panel.classList.remove('flash');
+        void panel.offsetWidth; // restart the animation
+        panel.classList.add('flash', 'has-pick');
     }
 }
+
+function clearSelection() {
+    selectedHeroID = null;
+    document.querySelectorAll('.hero-card.selected').forEach(el => el.classList.remove('selected'));
+    const submitBtn = document.getElementById('submit');
+    if (submitBtn) submitBtn.disabled = true;
+    const img = document.getElementById('selected-hero-img');
+    const placeholder = document.getElementById('selected-placeholder');
+    const name = document.getElementById('selected-hero-name');
+    const panel = document.getElementById('selected-hero');
+    const gem = document.getElementById('selected-attr');
+    if (img) { img.hidden = true; img.removeAttribute('src'); }
+    if (placeholder) placeholder.hidden = false;
+    if (name) name.textContent = 'Select a hero';
+    if (panel) panel.classList.remove('has-pick', 'flash', 'locked-in');
+    if (gem) gem.className = 'attr-gem';
+}
+
+function setSubmitLabel(text) {
+    const label = document.getElementById('submit-label');
+    if (label) label.textContent = text;
+}
+
+// Purely visual: gold sweep over the pick panel when a guess is locked in.
+function playLockIn() {
+    const panel = document.getElementById('selected-hero');
+    if (!panel) return;
+    panel.classList.remove('locking');
+    void panel.offsetWidth;
+    panel.classList.add('locking', 'locked-in');
+    setTimeout(() => panel.classList.remove('locking'), 900);
+}
+
+// ---- connection ----
 
 function cancelMatchmaking() {
-    if (duelSocket) {
-        duelSocket.close(); 
-        duelSocket = null;
+    leavingOnPurpose = true;
+    if (duelSocket && duelSocket.readyState === WebSocket.OPEN) {
+        duelSocket.send(JSON.stringify({ type: 'leave_queue' }));
     }
-    window.location.href = '/'; 
+    duelSocket?.close();
+    duelSocket = null;
+    window.location.href = '/';
 }
 
-// --- 2. WEBSOCKET LOGIC ---
 async function startMatchmaking() {
     try {
         const res = await fetch(`${API_BASE}/ws-ticket`, {
             method: 'POST',
             headers: { 'Authorization': `Bearer ${token}` }
         });
-        
-        if (!res.ok) throw new Error("Ticket request failed");
-        
-        const data = await res.json();
+        if (res.status === 401) {
+            localStorage.removeItem('token');
+            window.location.href = '/login';
+            return;
+        }
+        if (!res.ok) throw new Error('Ticket request failed');
+        const { ticket } = await res.json();
 
         const wsProtocol = window.location.protocol === 'https:' ? 'wss://' : 'ws://';
-        const WS_BASE = wsProtocol + window.location.host;
-        duelSocket = new WebSocket(`${WS_BASE}/ws?ticket=${data.ticket}`);
+        duelSocket = new WebSocket(`${wsProtocol}${window.location.host}/ws?ticket=${encodeURIComponent(ticket)}`);
 
-        duelSocket.onmessage = (event) => {
+        duelSocket.onmessage = event => {
             try {
-                const rawData = JSON.parse(event.data);
-                console.log("📩 Raw WebSocket Message:", rawData);
-                handleServerMessage(rawData);
+                handleServerMessage(JSON.parse(event.data));
             } catch (err) {
-                console.error("❌ Error parsing message:", err);
+                console.error('Bad server message:', err);
             }
         };
-        
-        duelSocket.onclose = () => {
-            const endScreen = document.getElementById('end-screen');
-            if (!endScreen || !endScreen.classList.contains('active')) {
-                console.warn("Socket closed.");
-            }
-        };
+        duelSocket.onclose = handleSocketClose;
     } catch (e) {
         console.error(e);
-        alert("Error connecting to server.");
+        alert('Error connecting to server.');
         window.location.href = '/';
     }
 }
 
-function submitDuelGuess() {
-    if (!selectedHeroID || !duelSocket || duelSocket.readyState !== WebSocket.OPEN) return;
-    
-    duelSocket.send(JSON.stringify({
-        type: "guess",
-        hero_id: selectedHeroID
-    }));
-}
-
-// --- 3. THE SAFE EVENT HANDLER ---
-function handleServerMessage(msg) {
-    const msgType = String(msg.type || msg.Type || "").toLowerCase().trim();
-    const payload = msg.payload || msg.Payload || {};
+function handleSocketClose() {
+    stopCountdown();
+    if (gameOver || leavingOnPurpose) return;
 
     const queueEl = document.getElementById('queue-view');
-    const gameEl = document.getElementById('game-view');
-    const msgEl = document.getElementById('game-message');
+    const inQueue = queueEl && queueEl.style.display !== 'none';
+    if (inQueue) {
+        window.location.href = '/';
+        return;
+    }
+    if (!reconnectAttempted) {
+        reconnectAttempted = true;
+        setGameMessage('Connection lost. Reconnecting...');
+        startMatchmaking();
+        return;
+    }
+    window.location.href = '/';
+}
 
-    switch (msgType) {
-        case "waiting":
-            console.log("Waiting for opponent...");
+function submitDuelGuess() {
+    if (!selectedHeroID || !duelSocket || duelSocket.readyState !== WebSocket.OPEN) return;
+    duelSocket.send(JSON.stringify({ type: 'guess', hero_id: selectedHeroID }));
+    const btn = document.getElementById('submit');
+    if (btn) btn.disabled = true;
+    playLockIn();
+}
+
+// ---- server messages ----
+
+function handleServerMessage(msg) {
+    const payload = msg.payload ?? {};
+    switch (msg.type) {
+        case 'waiting':
+            if (typeof payload === 'string') setGameMessage(payload);
             break;
 
-        case "match_found":
-            globalP1Wrong = [];
-            globalP2Wrong = [];
+        case 'waiting_for_match':
+            reconnectAttempted = false;
+            showQueue(typeof payload === 'string' && payload ? payload : 'Waiting for an opponent...');
+            break;
+
+        case 'match_found':
+            reconnectAttempted = false;
+            myWrongGuesses = [];
+            opponentWrongGuesses = [];
             myPlayerName = payload.my_name;
             opponentName = payload.opponent_name;
-
-            const myNameEl = document.getElementById('my-name-display');
-            const oppNameEl = document.getElementById('opponent-name-display');
-
-            if (myNameEl) myNameEl.innerText = myPlayerName || "You";
-            if (oppNameEl) oppNameEl.innerText = opponentName || "Opponent";
-
-
-            console.log("✅ Match Found! Forcing screen swap...");
-            if (queueEl) {
-                queueEl.classList.remove('active');
-                queueEl.style.display = 'none'; 
-            }
-            if (gameEl) {
-                gameEl.classList.add('active');
-                gameEl.style.display = 'block'; 
-            }
-            
-            let startMsg = "Opponent found! Get ready...";
-            if (msgEl) msgEl.innerHTML = startMsg;
+            document.getElementById('my-name-display').textContent = myPlayerName || 'You';
+            document.getElementById('opponent-name-display').textContent = opponentName || 'Opponent';
+            showArena();
+            setGameMessage('Opponent found! Get ready...');
+            GameSounds.play('matchFound');
+            refreshPool();
             break;
 
-        case "phase_start":
-            let roundHtml = `<div style="font-size: 18px; font-weight: bold; color: var(--md-sys-color-primary);">Round ${payload.round || 1} - You have ${payload.time_limit || 30} seconds!</div>`;
-            
-            // 1. DYNAMIC ITEM RENDERING: Extract and draw Main Items
-            if (payload.main_items && Array.isArray(payload.main_items) && payload.main_items.length > 0) {
-                roundHtml += renderItemsHtml(payload.main_items);
-            }
-            
-            // 2. DYNAMIC ITEM RENDERING: Extract and draw Backpack Items
-            if (payload.backpack_items && Array.isArray(payload.backpack_items) && payload.backpack_items.length > 0) {
-                roundHtml += `<div style="margin-top: 12px; font-size: 14px; color: var(--md-sys-color-on-surface-variant);">Backpack:</div>`;
-                roundHtml += renderItemsHtml(payload.backpack_items);
-            }
-            
-            // 3. HINT RENDERING: Extract and draw Hero Attribute
-            if (payload.hero_attribute) {
-               const attrNames = { 
-               "str": "Strength", 
-               "agi": "Agility", 
-               "int": "Intelligence", 
-               "all": "Universal" 
-            };
-            const attrName = attrNames[payload.hero_attribute] || payload.hero_attribute;  
-            roundHtml += `<div style="margin-top: 12px; font-size: 16px; font-weight: bold; color: #ffeb3b;">Hint: This hero is ${attrName}</div>`;
-        
-             // Hide all heroes except the hinted category
-            filterHeroesByAttribute(payload.hero_attribute);
-            } else {
-            // If there is no hint (e.g., Rounds 1-4 or a new game), reset and show all heroes
-                 filterHeroesByAttribute("reset");
-            }
+        case 'phase_start':
+            renderPhase(payload);
+            break;
 
-            if (msgEl) msgEl.innerHTML = roundHtml;
-            
-            const btn = document.getElementById('submit');
-            if (btn) btn.disabled = true; 
-            
-            selectedHeroID = null;
-            document.querySelectorAll('.hero-img').forEach(img => img.classList.remove('selected'));
-            
+        case 'guess_locked':
+            guessLocked = true;
+            HeroSearch.clear();
+            setSubmitLabel('Locked in');
+            setGameMessage('Pick locked in. Waiting for opponent...');
+            refreshPool();
+            break;
+
+        case 'phase_results': {
+            stopCountdown();
+            const missesBefore = [myWrongGuesses.length, opponentWrongGuesses.length];
             applyEliminatedHeroes(payload);
-            break;
-
-        case "guess_locked":
-            if (msgEl) msgEl.innerHTML = "Answer received. Waiting for opponent...";
-            const sBtn = document.getElementById('submit');
-            if (sBtn) sBtn.disabled = true;
-            document.querySelectorAll('.hero-img').forEach(img => img.style.pointerEvents = 'none');
-            break;
-
-        case "phase_results":
-            applyEliminatedHeroes(payload);
-            break;
-
-       case "game_over": {
-            console.log("Game Over triggered! Winner:", payload.winner_name);
-            
-            // 1. FORCE THE GAME BOARD TO HIDE so it cannot block the overlay
-            const gameBoard = document.getElementById('game-view');
-            if (gameBoard) gameBoard.style.display = 'none';
-
-            let statusText = "";
-            
-            if (payload.reason === "opponent_disconnected") {
-                statusText = "You won! Opponent disconnected.";
-            } else if (payload.winner_name === myPlayerName) {
-                statusText = "You won! You guessed the hero.";
-            } else if (payload.winner_name) {
-                statusText = `You lost! ${payload.winner_name} guessed first.`;
-            } else {
-                statusText = "Match completed!";
-            }
-            
-            showEndScreen(statusText, payload.hero_id);
-            if (duelSocket) duelSocket.close();
+            playRoundSound(missesBefore);
+            setGameMessage(nextRoundMessage());
             break;
         }
 
-        case "error":
-            if (msgEl) msgEl.innerHTML = `<span style="color: #ff5252;">${payload}</span>`;
+        case 'game_over':
+            handleGameOver(payload);
+            break;
+
+        case 'error':
+            setGameMessage(typeof payload === 'string' ? payload : 'Error');
             break;
     }
 }
 
-// HELPER: Bulletproof Item Renderer
-function renderItemsHtml(itemsArray) {
-    let html = `<div style="display: flex; justify-content: center; gap: 8px; margin-top: 12px;">`;
-    itemsArray.forEach(item => {
-        let imgUrl = "";
-        if (typeof item === 'object' && item !== null) {
-            imgUrl = item.image_url || item.ImageURL || item.image || `/static/images/items/${item.id || item.ID}.png`;
-        } else {
-            imgUrl = `/static/images/items/${item}.png`;
-        }
-        html += `<img src="${imgUrl}" style="width: 48px; border-radius: 4px; box-shadow: 0 2px 4px rgba(0,0,0,0.5);">`;
+// Your own wrong guess gets a clip from the big pool; a round where only the
+// opponent missed gets a taunt. Each browser picks on its own, unsynced.
+function playRoundSound([myBefore, oppBefore]) {
+    if (myWrongGuesses.length > myBefore) GameSounds.play('wrong');
+    else if (opponentWrongGuesses.length > oppBefore) GameSounds.play('oppMiss');
+}
+
+function nextRoundMessage() {
+    if (guessLocked && myWrongGuesses.map(Number).includes(Number(selectedHeroID))) {
+        return 'Wrong pick. Next round starting...';
+    }
+    return guessLocked ? 'Next round starting...' : "Time's up. Next round starting...";
+}
+
+function renderPhase(payload) {
+    const round = Number(payload.round) || 1;
+    const roundEl = document.getElementById('round-display');
+    if (roundEl) roundEl.textContent = `Round ${round}`;
+    const labelEl = document.getElementById('phase-label');
+    if (labelEl) labelEl.textContent = `Round ${round}`;
+    startCountdown(Number(payload.time_limit) || 0);
+
+    renderItemsInto('items', payload.main_items, 'No items');
+    if (Array.isArray(payload.backpack_items) && payload.backpack_items.length > 0) {
+        renderItemsInto('backpack', payload.backpack_items);
+    } else {
+        renderItemsInto('backpack', [], round >= BACKPACK_ROUND ? 'Empty' : `Locked — revealed in round ${BACKPACK_ROUND}`);
+    }
+    renderHints(payload);
+
+    attributeHint = payload.hero_attribute || null;
+    guessLocked = false;
+    setSubmitLabel('Lock in');
+    clearSelection();
+    setGameMessage('Pick a hero before the time runs out!');
+    applyEliminatedHeroes(payload);
+}
+
+function renderItemsInto(containerId, items, emptyText) {
+    const container = document.getElementById(containerId);
+    if (!container) return;
+    container.innerHTML = '';
+    if (!Array.isArray(items) || items.length === 0) {
+        const empty = document.createElement('span');
+        empty.className = 'clue-empty';
+        empty.textContent = emptyText || 'Empty';
+        container.appendChild(empty);
+        return;
+    }
+    items.forEach(item => {
+        const img = document.createElement('img');
+        img.src = item.image_url;
+        img.className = 'item-img';
+        img.title = item.name;
+        img.alt = item.name;
+        container.appendChild(img);
     });
-    html += `</div>`;
-    return html;
+}
+
+function lockedHint(text) {
+    const chip = document.createElement('div');
+    chip.className = 'hint-chip hint-locked';
+    const icon = document.createElement('span');
+    icon.className = 'material-icon';
+    icon.textContent = 'lock';
+    chip.append(icon, ' ' + text);
+    return chip;
+}
+
+function renderHints(payload) {
+    const hints = document.getElementById('hints');
+    if (!hints) return;
+    hints.innerHTML = '';
+
+    if (payload.is_won !== undefined && payload.is_won !== null) {
+        const chip = document.createElement('div');
+        chip.className = 'hint-chip';
+        chip.style.borderLeftColor = payload.is_won ? '#69f0ae' : '#ff5252';
+        chip.textContent = `Dota match outcome: ${payload.is_won ? 'Win' : 'Loss'}`;
+        hints.appendChild(chip);
+    } else {
+        hints.appendChild(lockedHint(`Match outcome — round ${OUTCOME_ROUND}`));
+    }
+    if (payload.hero_attribute) {
+        const chip = document.createElement('div');
+        chip.className = `hint-chip attr-chip-${payload.hero_attribute}`;
+        chip.textContent = `Attribute: ${ATTRIBUTE_NAMES[payload.hero_attribute] || payload.hero_attribute}`;
+        hints.appendChild(chip);
+    } else {
+        hints.appendChild(lockedHint(`Attribute — round ${ATTRIBUTE_ROUND}`));
+    }
+}
+
+function startCountdown(seconds) {
+    stopCountdown();
+    const total = Math.max(seconds, 1);
+    let left = seconds;
+    const valueEl = document.getElementById('time-left');
+    const clockEl = document.getElementById('clock-value');
+    const fillEl = document.getElementById('phase-timer-fill');
+    const render = () => {
+        if (valueEl) valueEl.textContent = left;
+        if (clockEl) clockEl.classList.toggle('danger', left <= 5);
+        if (fillEl) fillEl.style.width = `${(left / total) * 100}%`;
+    };
+    render();
+    countdownTimer = setInterval(() => {
+        left = Math.max(0, left - 1);
+        render();
+        if (left === 0) stopCountdown();
+    }, 1000);
+}
+
+function stopCountdown() {
+    clearInterval(countdownTimer);
+    countdownTimer = null;
 }
 
 function applyEliminatedHeroes(payload) {
-    // 1. Ask the payload for the array tied to YOUR exact name and THEIR exact name!
-    if (payload.wrong_guesses && Object.keys(payload.wrong_guesses).length > 0) {
-        if (myPlayerName) globalP1Wrong = payload.wrong_guesses[myPlayerName] || [];
-        if (opponentName) globalP2Wrong = payload.wrong_guesses[opponentName] || [];
-    } 
-
-    // 2. Combine for graying out the center board
-    const allEliminated = [...globalP1Wrong, ...globalP2Wrong];
-    
-    document.querySelectorAll('.hero-img').forEach(img => {
-        img.style.pointerEvents = 'auto'; 
-        img.classList.remove('eliminated');
-        
-        const heroId = parseInt(img.id.replace('hero-img-', ''));
-        if (allEliminated.includes(heroId)) {
-            img.classList.add('eliminated');
-            img.style.pointerEvents = 'none'; 
-        }
-    });
-
-    // 3. Draw Left (You) and Right (Them)
-    const p1Container = document.getElementById('p1-wrong-guesses');
-    const p2Container = document.getElementById('p2-wrong-guesses');
-    
-    if (p1Container) p1Container.innerHTML = globalP1Wrong.map(id => `<img src="${getHeroImageUrl(id)}" style="width:100%; border-radius:4px; border: 2px solid #ff5252;">`).join('');
-    if (p2Container) p2Container.innerHTML = globalP2Wrong.map(id => `<img src="${getHeroImageUrl(id)}" style="width:100%; border-radius:4px; border: 2px solid #ff5252;">`).join('');
-}
-
-function showEndScreen(status, correctHeroId) {
-    try {
-        const overlay = document.getElementById('end-screen');
-        const message = document.getElementById('end-message');
-        const icon = document.getElementById('end-icon');
-        
-        if (!overlay) {
-            console.error("❌ end-screen div missing from HTML!");
-            return;
-        }
-        
-        // 🚨 OVERRIDE ANY !IMPORTANT CSS RULES PREVENTING DISPLAY 🚨
-        overlay.style.setProperty('position', 'fixed', 'important');
-        overlay.style.setProperty('top', '0', 'important');
-        overlay.style.setProperty('left', '0', 'important');
-        overlay.style.setProperty('width', '100vw', 'important');
-        overlay.style.setProperty('height', '100vh', 'important');
-        overlay.style.setProperty('background-color', 'rgba(0, 0, 0, 0.95)', 'important');
-        overlay.style.setProperty('z-index', '999999', 'important');
-        overlay.style.setProperty('display', 'flex', 'important');
-        overlay.style.setProperty('flex-direction', 'column', 'important');
-        overlay.style.setProperty('justify-content', 'center', 'important');
-        overlay.style.setProperty('align-items', 'center', 'important');
-        overlay.style.setProperty('opacity', '1', 'important');
-        overlay.style.setProperty('visibility', 'visible', 'important');
-        overlay.classList.add('active');
-
-        // Force child container to be visible
-        const endContent = overlay.querySelector('.end-content');
-        if (endContent) {
-            endContent.style.setProperty('display', 'block', 'important');
-            endContent.style.setProperty('opacity', '1', 'important');
-            endContent.style.setProperty('visibility', 'visible', 'important');
-            overlay.style.pointerEvents = 'auto';
-        }
-
-        const heroImgUrl = getHeroImageUrl(correctHeroId);
-
-        if (status.includes("Перемога") || status.includes("Win") || status === 'won') {
-            if (icon) icon.innerHTML = `<img src="${heroImgUrl}" style="width: 120px; border-radius: 8px; border: 4px solid #69f0ae; box-shadow: 0 0 40px rgba(105, 240, 174, 0.8);">`;
-            if (message) message.innerHTML = `<span style="color: #69f0ae; font-size: 32px; font-weight: bold; text-shadow: 0 2px 4px rgba(0,0,0,0.8);">${status}</span><br><span style="font-size: 16px; margin-top: 12px; display: block; color: white;">Correct answer:</span>`;
-        } else {
-            if (icon) icon.innerHTML = `<img src="${heroImgUrl}" style="width: 120px; border-radius: 8px; border: 4px solid #ff5252; filter: grayscale(100%); box-shadow: 0 0 40px rgba(255, 82, 82, 0.8);">`;
-            if (message) message.innerHTML = `<span style="color: #ff5252; font-size: 32px; font-weight: bold; text-shadow: 0 2px 4px rgba(0,0,0,0.8);">${status}</span><br><span style="font-size: 16px; margin-top: 12px; display: block; color: white;">Here is the correct answer</span>`;
-        }
-    } catch (err) {
-        console.error("❌ Crash inside showEndScreen:", err);
+    if (payload.wrong_guesses) {
+        if (myPlayerName) myWrongGuesses = payload.wrong_guesses[myPlayerName] || [];
+        if (opponentName) opponentWrongGuesses = payload.wrong_guesses[opponentName] || [];
     }
+    refreshPool();
+    renderMissSlots('p1-wrong-guesses', myWrongGuesses, 'mine');
+    renderMissSlots('p2-wrong-guesses', opponentWrongGuesses, 'opp');
+    const mine = document.getElementById('my-miss-count');
+    const theirs = document.getElementById('opp-miss-count');
+    if (mine) mine.textContent = myWrongGuesses.length;
+    if (theirs) theirs.textContent = opponentWrongGuesses.length;
 }
 
+// Top-bar miss strip, like a pick-phase lineup: a fixed row of slots that fills
+// toward the clock, so each side's newest miss sits next to the timer.
+const MISS_SLOTS = 5;
+const shownMissCount = { mine: 0, opp: 0 };
 
-function filterHeroesByAttribute(targetAttr) {
-    // Map the server's attribute strings to your exact DOM element IDs
-    const categories = {
-        'str': 'strength-heroes',
-        'agi': 'agility-heroes',
-        'int': 'intelligence-heroes',
-        'all': 'universal-heroes' 
-    };
+function renderMissSlots(containerId, heroIds, side) {
+    const container = document.getElementById(containerId);
+    if (!container) return;
+    container.innerHTML = '';
 
-    const showAll = (targetAttr === "reset");
+    const recent = heroIds.slice(-MISS_SLOTS);
+    const hidden = heroIds.length - recent.length;
+    const isNew = heroIds.length > shownMissCount[side];
+    shownMissCount[side] = heroIds.length;
 
-    for (let attrKey in categories) {
-        const container = document.getElementById(categories[attrKey]);
-        if (container) {
-            const shouldShow = showAll || (attrKey === targetAttr);
-            
-            // Using "" restores your default CSS (like display: grid), "none" hides it
-            container.style.display = shouldShow ? "" : "none";
-            
-            // Grab the Header (h2/h3) right above the container and hide it too
-            const header = container.previousElementSibling;
-            if (header && header.tagName.match(/^H\d$/)) {
-                header.style.display = shouldShow ? "" : "none";
+    // Oldest first, empty sockets on the outer edge.
+    const slots = [];
+    for (let i = recent.length; i < MISS_SLOTS; i++) slots.push(emptyMissSlot());
+    recent.forEach((id, i) => slots.push(missSlot(id, isNew && i === recent.length - 1)));
+    if (hidden > 0) slots.unshift(moreMissesChip(heroIds.slice(0, hidden)));
+
+    // Mine fills left-to-right toward the clock; the opponent's mirrors it.
+    (side === 'opp' ? slots.reverse() : slots).forEach(el => container.appendChild(el));
+}
+
+function missSlot(heroId, fresh) {
+    const hero = heroById(heroId);
+    const slot = document.createElement('div');
+    slot.className = `miss-slot filled attr-${hero?.type || 'none'}` + (fresh ? ' fresh' : '');
+    slot.title = hero?.name || '';
+
+    const frame = document.createElement('div');
+    frame.className = 'miss-portrait';
+    const img = document.createElement('img');
+    img.src = hero?.image_url || '';
+    img.alt = hero?.name || '';
+    frame.appendChild(img);
+
+    const name = document.createElement('div');
+    name.className = 'miss-name';
+    name.textContent = hero?.name || '?';
+
+    slot.append(frame, name);
+    return slot;
+}
+
+function emptyMissSlot() {
+    const slot = document.createElement('div');
+    slot.className = 'miss-slot';
+    const frame = document.createElement('div');
+    frame.className = 'miss-portrait';
+    const name = document.createElement('div');
+    name.className = 'miss-name';
+    name.innerHTML = '&nbsp;';
+    slot.append(frame, name);
+    return slot;
+}
+
+function moreMissesChip(olderIds) {
+    const chip = document.createElement('div');
+    chip.className = 'miss-more';
+    chip.textContent = `+${olderIds.length}`;
+    chip.title = olderIds.map(id => heroById(id)?.name || '?').join(', ');
+    return chip;
+}
+
+function handleGameOver(payload) {
+    gameOver = true;
+    stopCountdown();
+    HeroSearch.clear();
+    refreshPool();
+
+    let statusText;
+    let won = false;
+    switch (payload.reason) {
+        case 'opponent_disconnected':
+            statusText = 'You won! Opponent disconnected.';
+            won = true;
+            break;
+        case 'draw':
+            statusText = 'Draw. Nobody guessed the hero in time.';
+            break;
+        case 'aborted':
+            statusText = 'Match closed.';
+            break;
+        default:
+            if (payload.winner_name && payload.winner_name === myPlayerName) {
+                statusText = 'You won! You guessed the hero.';
+                won = true;
+            } else if (payload.winner_name) {
+                statusText = `You lost! ${payload.winner_name} guessed first.`;
+            } else {
+                statusText = 'Match completed!';
             }
-        }
     }
+    if (payload.reason === 'draw') GameSounds.play('draw');
+    else if (won) GameSounds.play('duelWin');
+    else if (payload.reason !== 'aborted') GameSounds.play('lose');
+    showEndScreen(statusText, won, payload.hero_id);
+    duelSocket?.close();
+}
+
+function showEndScreen(statusText, won, correctHeroId) {
+    const overlay = document.getElementById('end-screen');
+    const message = document.getElementById('end-message');
+    const icon = document.getElementById('end-icon');
+    if (!overlay) return;
+
+    const color = won ? '#69f0ae' : '#ff5252';
+    const hero = heroById(correctHeroId);
+    icon.innerHTML = '';
+    if (hero) {
+        const img = document.createElement('img');
+        img.src = hero.image_url;
+        img.alt = hero.name;
+        img.style.cssText = `width: 120px; border-radius: 8px; border: 4px solid ${color}; box-shadow: 0 0 40px ${color}cc;` +
+            (won ? '' : ' filter: grayscale(100%);');
+        icon.appendChild(img);
+    }
+    message.innerHTML =
+        `<span style="color: ${color}; font-size: 32px; font-weight: bold; text-shadow: 0 2px 4px rgba(0,0,0,0.8);">${escapeHtml(statusText)}</span>` +
+        `<br><span style="font-size: 16px; margin-top: 12px; display: block; color: white;">The hero was: ${escapeHtml(hero?.name || '?')}</span>`;
+    overlay.classList.add('visible');
 }

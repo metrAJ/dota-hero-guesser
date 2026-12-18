@@ -2,241 +2,288 @@ const API_BASE = window.location.origin;
 let token = localStorage.getItem('token');
 let currentRoundID = null;
 let selectedHeroID = null;
-let heroCache = null;
-const MAX_ATTEMPTS = 5;
-const ATTR_NAMES = { 'str': 'Strength', 'agi': 'Agility', 'int': 'Intelligence', 'all': 'Universal' };
+let heroesCache = null;
 
+const ATTRIBUTE_NAMES = { str: 'Strength', agi: 'Agility', int: 'Intelligence', all: 'Universal' };
 
 window.onload = () => {
     const path = window.location.pathname;
 
-   
-    if (!token && !path.includes('login')) {
+    if (path.startsWith('/login')) {
+        if (token) {
+            window.location.href = '/';
+            return;
+        }
+        initLoginForm();
+        renderHeroStrip();
+        return;
+    }
+    if (!token) {
         window.location.href = '/login';
         return;
     }
-
-    if (path.includes('login')) {
-
-        if (token) window.location.href = '/';
-    } else if (path.includes('game')) {
-       
+    if (path.startsWith('/game')) {
+        GameSounds.init(['wrong']);
+        HeroSearch.init({
+            pool: '#heroes',
+            enabled: () => !document.getElementById('end-screen')?.classList.contains('visible')
+        });
         loadGame();
     } else {
-       
-        loadStats();
-        loadTopPlayers();
+        loadDashboard();
     }
 };
 
+// ---- helpers ----
 
-async function handleLogin() {
-    const username = document.getElementById('username').value;
+function escapeHtml(value) {
+    return String(value ?? '').replace(/[&<>"']/g, ch => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    }[ch]));
+}
+
+// apiFetch calls the API with the session token. It logs out on 401 and
+// throws an Error carrying the server's message for any other failure.
+async function apiFetch(path, options = {}) {
+    const headers = { ...(options.headers || {}) };
+    if (token) headers['Authorization'] = `Bearer ${token}`;
+    const res = await fetch(`${API_BASE}${path}`, { ...options, headers });
+    if (res.status === 401 && token) {
+        handleLogout();
+        throw new Error('Session expired');
+    }
+    if (!res.ok) {
+        const text = (await res.text()).trim();
+        const err = new Error(text || `Request failed (${res.status})`);
+        err.status = res.status;
+        throw err;
+    }
+    return res.json();
+}
+
+// ---- auth ----
+
+// The login fields sit in a <form>, so Enter submits it; nothing to bind here
+// beyond clearing a stale message once the user edits a field.
+function initLoginForm() {
+    const clear = () => { document.getElementById('auth-message').textContent = ''; };
+    document.getElementById('username')?.addEventListener('input', clear);
+    document.getElementById('password')?.addEventListener('input', clear);
+}
+
+// Faded wall of hero portraits behind the login card.
+async function renderHeroStrip() {
+    const strip = document.getElementById('hero-strip');
+    if (!strip) return;
+    try {
+        const heroes = shuffled(await apiFetch('/heroes'));
+        strip.innerHTML = '';
+        heroes.slice(0, 60).forEach((h, i) => {
+            const img = document.createElement('img');
+            img.src = h.image_url;
+            img.alt = '';
+            img.loading = 'lazy';
+            img.style.animationDelay = `${(i % 12) * 0.08}s`;
+            strip.appendChild(img);
+        });
+    } catch (e) { /* decoration only */ }
+}
+
+function shuffled(list) {
+    const a = list.slice();
+    for (let i = a.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [a[i], a[j]] = [a[j], a[i]];
+    }
+    return a;
+}
+
+function readCredentials() {
+    const username = document.getElementById('username').value.trim();
     const password = document.getElementById('password').value;
     const msgEl = document.getElementById('auth-message');
-    
-    if(!username || !password) {
+    msgEl.classList.remove('ok');
+    if (!username || !password) {
         msgEl.textContent = 'Enter username and password';
-        return;
+        return null;
     }
+    return { username, password, msgEl };
+}
 
+async function postCredentials(path, creds) {
+    const res = await fetch(`${API_BASE}${path}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: creds.username, password: creds.password })
+    });
+    if (!res.ok) {
+        throw new Error((await res.text()).trim() || 'Request failed');
+    }
+    return res.json();
+}
+
+async function handleLogin() {
+    const creds = readCredentials();
+    if (!creds) return;
     try {
-        const res = await fetch(`${API_BASE}/login`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ username, password })
-        });
-        
-        if (!res.ok) {
-            msgEl.textContent = await res.text();
-            return;
-        }
-        
-        const data = await res.json();
+        const data = await postCredentials('/login', creds);
         token = data.token;
         localStorage.setItem('token', token);
-        window.location.href = '/'; 
-    } catch(e) {
-        msgEl.textContent = 'Error connecting to server';
+        window.location.href = '/';
+    } catch (e) {
+        creds.msgEl.textContent = e instanceof TypeError ? 'Error connecting to server' : e.message;
     }
 }
 
 async function handleRegister() {
-    const username = document.getElementById('username').value;
-    const password = document.getElementById('password').value;
-    const msgEl = document.getElementById('auth-message');
-    
-    if(!username || !password) {
-        msgEl.textContent = 'Enter username and password';
-        return;
-    }
-
+    const creds = readCredentials();
+    if (!creds) return;
     try {
-        const res = await fetch(`${API_BASE}/register`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ username, password })
-        });
-        
-        if (!res.ok) {
-            msgEl.textContent = await res.text();
-            return;
-        }
-        
-        const data = await res.json();
-        msgEl.style.color = 'var(--md-sys-color-primary)';
-        msgEl.textContent = data.message || 'Epic! Now log in.';
-        setTimeout(() => msgEl.style.color = 'var(--md-sys-color-error)', 3000);
-    } catch(e) {
-        msgEl.textContent = 'Error connecting to server';
+        const data = await postCredentials('/register', creds);
+        creds.msgEl.classList.add('ok');
+        creds.msgEl.textContent = data.message || 'Account created. Now log in.';
+    } catch (e) {
+        creds.msgEl.textContent = e instanceof TypeError ? 'Error connecting to server' : e.message;
     }
 }
 
 function handleLogout() {
     localStorage.removeItem('token');
     token = null;
-    window.location.href = '/login'; 
+    window.location.href = '/login';
 }
 
+// ---- dashboard ----
+
+async function loadDashboard() {
+    const [stats] = await Promise.all([loadStats(), loadTopPlayers()]);
+    if (stats) markCurrentPlayer(stats.name);
+}
 
 async function loadStats() {
     try {
-        const res = await fetch(`${API_BASE}/stats`, {
-            headers: { 'Authorization': `Bearer ${token}` }
-        });
-        if(res.status === 401) { handleLogout(); return; }
-        const stats = await res.json();
-        document.getElementById('user-stats').innerHTML = `
-            <div style="font-size: 18px; margin-bottom: 12px;">Player: <span style="color: var(--md-sys-color-on-background)">${stats.name}</span></div>
-            <div style="display: flex; gap: 24px; justify-content: center;">
-                <div>Wins: <br><span class="stats-value" style="color: #69f0ae">${stats.wins}</span></div>
-                <div>Losses: <br><span class="stats-value" style="color: #ff5252">${stats.losses}</span></div>
-            </div>
-        `;
-    } catch(e) {
+        const stats = await apiFetch('/stats');
+        const wins = Number(stats.wins) || 0;
+        const losses = Number(stats.losses) || 0;
+        const played = wins + losses;
+        const rate = played ? Math.round((wins / played) * 100) : 0;
+        setText('player-name', stats.name || 'Player');
+        setText('stat-wins', wins);
+        setText('stat-losses', losses);
+        setText('stat-rate', played ? `${rate}%` : '—');
+        const bar = document.getElementById('stat-rate-bar');
+        if (bar) bar.style.width = `${rate}%`;
+        return stats;
+    } catch (e) {
         const el = document.getElementById('user-stats');
-        if(el) el.innerHTML = '<span style="color: var(--md-sys-color-error)">Error loading stats</span>';
+        if (el) { el.textContent = 'Could not load your stats.'; el.hidden = false; }
+        return null;
     }
+}
+
+function setText(id, value) {
+    const el = document.getElementById(id);
+    if (el) el.textContent = value;
 }
 
 async function loadTopPlayers() {
+    const list = document.getElementById('top-players');
+    if (!list) return;
     try {
-        const res = await fetch(`${API_BASE}/top-players`);
-        if (!res.ok) throw new Error();
-        const players = await res.json();
-        const container = document.getElementById('top-players');
-        
-        if (!container) return;
-
-        if(players.length === 0) {
-            container.innerHTML = 'No players yet';
+        const players = await apiFetch('/top-players');
+        list.innerHTML = '';
+        if (players.length === 0) {
+            list.innerHTML = '<li class="leader-empty">No players yet — be the first!</li>';
             return;
         }
+        const top = Math.max(...players.map(p => Number(p.wins) || 0), 1);
+        players.forEach((p, i) => {
+            const wins = Number(p.wins) || 0;
+            const li = document.createElement('li');
+            li.className = 'leader-row' + (i < 3 ? ` rank-${i + 1}` : '');
+            li.dataset.name = p.username;
+            li.style.setProperty('--share', `${(wins / top) * 100}%`);
 
-        container.innerHTML = players.map((p, i) => `
-            <div class="player-row">
-                <span><strong>#${i+1}</strong> ${p.username}</span>
-                <span style="color: var(--md-sys-color-primary)">${p.wins} wins</span>
-            </div>
-        `).join('');
-    } catch(e) {
-        const el = document.getElementById('top-players');
-        if(el) el.textContent = 'Error loading top players';
-    }
-}
+            const rank = document.createElement('span');
+            rank.className = 'leader-rank';
+            rank.textContent = i + 1;
+            const name = document.createElement('span');
+            name.className = 'leader-name';
+            name.textContent = p.username;
+            const score = document.createElement('span');
+            score.className = 'leader-wins';
+            score.innerHTML = `<b>${wins}</b> ${wins === 1 ? 'win' : 'wins'}`;
 
-function startGame() {
-    window.location.href = '/game'; 
-}
-
-function goHome() {
-    window.location.href = '/'; 
-}
-
-
-async function loadGame() {
-    try {
-        const res = await fetch(`${API_BASE}/round`, {
-            headers: { 'Authorization': `Bearer ${token}` }
+            li.append(rank, name, score);
+            list.appendChild(li);
         });
-        if(res.status === 401) { handleLogout(); return; }
-        const game = await res.json();
-        
-        updateAttempts(game.attempts);
-
-        currentRoundID = game.round_id;
-        const roundEl = document.getElementById('round-display');
-        if (roundEl && currentRoundID) roundEl.textContent = `Round #${currentRoundID}`;
-        loadScore();
-        document.getElementById('game-message').textContent = game.message || '';
-        
-        displayItems(game.main_items, 'items');
-        
-        if (game.backpack_items && game.backpack_items !== "[]" && game.backpack_items.length > 0) {
-            displayItems(game.backpack_items, 'backpack');
-        } else {
-            const lockedText = (game.attempts || 0) >= 2 ? 'Empty' : 'Locked — revealed after 2 wrong guesses';
-            document.getElementById('backpack').innerHTML = `<span class="clue-empty">${lockedText}</span>`;
-        }
-        
-        displayHints(game);
-
-        if (game.status && game.status !== 'playing') {
-            showEndScreen(game.status, game.correct_hero);
-        } else {
-            hideEndScreen();
-        }
-
-        loadHeroes(game.hero_attribute);
-        
-        clearSelection();
-
-    } catch(e) {
-        console.error(e);
-        const msgEl = document.getElementById('game-message');
-        if(msgEl) msgEl.textContent = 'Error loading game';
+    } catch (e) {
+        list.innerHTML = '<li class="leader-empty">Could not load the leaderboard.</li>';
     }
 }
 
-function displayItems(items, containerID) {
-    const container = document.getElementById(containerID);
-    if (!container) return;
-    container.innerHTML = '';
-    if(!items || items.length === 0) return;
-    
-    items.forEach(item => {
-        const img = document.createElement('img');
-        img.src = item.image_url;
-        img.className = 'item-img';
-        img.title = item.name;
-        container.appendChild(img);
+function markCurrentPlayer(name) {
+    document.querySelectorAll('.leader-row').forEach(row => {
+        row.classList.toggle('is-me', row.dataset.name === name);
     });
 }
 
-function displayHints(game) {
-    const hints = document.getElementById('hints');
-    if (!hints) return;
-    hints.innerHTML = '';
-    
-    if (game.is_won !== undefined) {
-        const wonText = game.is_won ? 'Win' : 'Loss';
-        const color = game.is_won ? '#69f0ae' : '#ff5252';
-        hints.innerHTML += `<div class="hint-chip" style="border-left: 3px solid ${color}">Dota Match Outcome: ${wonText}</div>`;
-    } else {
-        hints.innerHTML += `<div class="hint-chip hint-locked"><span class="material-icon">lock</span> Match outcome — after 1 wrong guess</div>`;
-    }
-    if (game.hero_attribute) {
-        const attrName = ATTR_NAMES[game.hero_attribute] || game.hero_attribute;
-        hints.innerHTML += `<div class="hint-chip attr-chip-${game.hero_attribute}">Attribute: ${attrName}</div>`;
-    } else {
-        hints.innerHTML += `<div class="hint-chip hint-locked"><span class="material-icon">lock</span> Attribute — after 3 wrong guesses</div>`;
+function startGame() {
+    window.location.href = '/game';
+}
+
+function goHome() {
+    window.location.href = '/';
+}
+
+// ---- solo game ----
+
+const MAX_ATTEMPTS = 5;
+
+async function loadGame() {
+    const msgEl = document.getElementById('game-message');
+    try {
+        const game = await apiFetch('/round');
+        renderGame(game);
+        loadScore();
+        await loadHeroes(game.hero_attribute);
+    } catch (e) {
+        if (!msgEl) return;
+        msgEl.textContent = e.status === 404 ? e.message : 'Error loading game';
+        console.error(e);
     }
 }
 
-function updateAttempts(attempts) {
+function renderGame(game) {
+    setAttempts(game.attempts);
+    currentRoundID = game.round_id;
+    const roundEl = document.getElementById('round-display');
+    if (roundEl && currentRoundID) roundEl.textContent = `Round #${currentRoundID}`;
+    document.getElementById('game-message').textContent = game.message || '';
+
+    displayItems(game.main_items, 'items');
+    if (game.backpack_items && game.backpack_items.length > 0) {
+        displayItems(game.backpack_items, 'backpack');
+    } else {
+        const empty = document.createElement('span');
+        empty.className = 'clue-empty';
+        empty.textContent = (game.attempts || 0) >= 2 ? 'Empty' : 'Locked — revealed after 2 wrong guesses';
+        document.getElementById('backpack').replaceChildren(empty);
+    }
+    displayHints(game);
+
+    if (game.status && game.status !== 'playing') {
+        showEndScreen(game.status, game.correct_hero);
+    } else {
+        hideEndScreen();
+    }
+    clearSelection();
+}
+
+function setAttempts(attempts) {
     if (attempts === undefined) return;
     const attemptsEl = document.getElementById('attempts-display');
-    if (attemptsEl) attemptsEl.innerText = `Attempts: ${attempts}`;
+    if (attemptsEl) attemptsEl.textContent = `Attempts: ${attempts}`;
 
     const triesLeft = document.getElementById('tries-left');
     if (triesLeft) {
@@ -261,21 +308,65 @@ async function loadScore() {
     const lossesEl = document.getElementById('score-losses');
     if (!winsEl || !lossesEl) return;
     try {
-        const res = await fetch(`${API_BASE}/stats`, {
-            headers: { 'Authorization': `Bearer ${token}` }
-        });
-        if (!res.ok) return;
-        const stats = await res.json();
-        winsEl.textContent = stats.wins;
-        lossesEl.textContent = stats.losses;
-    } catch(e) { /* score is decorative; ignore */ }
+        const stats = await apiFetch('/stats');
+        winsEl.textContent = Number(stats.wins) || 0;
+        lossesEl.textContent = Number(stats.losses) || 0;
+    } catch (e) { /* score is decorative; ignore */ }
+}
+
+function displayItems(items, containerID) {
+    const container = document.getElementById(containerID);
+    if (!container) return;
+    container.innerHTML = '';
+    (items || []).forEach(item => {
+        const img = document.createElement('img');
+        img.src = item.image_url;
+        img.className = 'item-img';
+        img.title = item.name;
+        img.alt = item.name;
+        container.appendChild(img);
+    });
+}
+
+function lockedHint(text) {
+    const chip = document.createElement('div');
+    chip.className = 'hint-chip hint-locked';
+    const icon = document.createElement('span');
+    icon.className = 'material-icon';
+    icon.textContent = 'lock';
+    chip.append(icon, ' ' + text);
+    return chip;
+}
+
+function displayHints(game) {
+    const hints = document.getElementById('hints');
+    if (!hints) return;
+    hints.innerHTML = '';
+
+    if (game.is_won !== undefined) {
+        const chip = document.createElement('div');
+        chip.className = 'hint-chip';
+        chip.style.borderLeft = `3px solid ${game.is_won ? '#69f0ae' : '#ff5252'}`;
+        chip.textContent = `Dota Match Outcome: ${game.is_won ? 'Win' : 'Loss'}`;
+        hints.appendChild(chip);
+    } else {
+        hints.appendChild(lockedHint('Match outcome — after 1 wrong guess'));
+    }
+    if (game.hero_attribute) {
+        const chip = document.createElement('div');
+        chip.className = `hint-chip attr-chip-${game.hero_attribute}`;
+        chip.textContent = `Attribute: ${ATTRIBUTE_NAMES[game.hero_attribute] || game.hero_attribute}`;
+        hints.appendChild(chip);
+    } else {
+        hints.appendChild(lockedHint('Attribute — after 3 wrong guesses'));
+    }
 }
 
 // Wrong guesses are remembered per round so they can be greyed out in the pool.
 function getGuessedHeroes(roundID) {
     try {
         return JSON.parse(sessionStorage.getItem(`guessed-${roundID}`) || '[]');
-    } catch(e) { return []; }
+    } catch (e) { return []; }
 }
 
 function addGuessedHero(roundID, heroID) {
@@ -286,29 +377,22 @@ function addGuessedHero(roundID, heroID) {
 
 async function loadHeroes(attributeHint) {
     try {
-        if (!heroCache) {
-            const res = await fetch(`${API_BASE}/heroes`);
-            if (!res.ok) throw new Error();
-            heroCache = await res.json();
+        if (!heroesCache) {
+            heroesCache = await apiFetch('/heroes');
         }
-        
         const groups = { str: [], agi: [], int: [], all: [] };
-        heroCache.forEach(h => { if(groups[h.type]) groups[h.type].push(h); });
-        
-        Object.keys(groups).forEach(key => {
-            groups[key].sort((a, b) => a.name.localeCompare(b.name));
-        });
+        heroesCache.forEach(h => { if (groups[h.type]) groups[h.type].push(h); });
+        Object.values(groups).forEach(list => list.sort((a, b) => a.name.localeCompare(b.name)));
 
+        const show = attr => !attributeHint || attributeHint === attr;
         const guessed = getGuessedHeroes(currentRoundID);
-        renderHeroGroup('group-str', 'strength-heroes', groups.str, attributeHint === 'str' || !attributeHint, guessed);
-        renderHeroGroup('group-agi', 'agility-heroes', groups.agi, attributeHint === 'agi' || !attributeHint, guessed);
-        renderHeroGroup('group-int', 'intelligence-heroes', groups.int, attributeHint === 'int' || !attributeHint, guessed);
-        renderHeroGroup('group-uni', 'universal-heroes', groups.all, attributeHint === 'all' || !attributeHint, guessed);
+        renderHeroGroup('group-str', 'strength-heroes', groups.str, show('str'), guessed);
+        renderHeroGroup('group-agi', 'agility-heroes', groups.agi, show('agi'), guessed);
+        renderHeroGroup('group-int', 'intelligence-heroes', groups.int, show('int'), guessed);
+        renderHeroGroup('group-uni', 'universal-heroes', groups.all, show('all'), guessed);
 
-        const search = document.getElementById('hero-search');
-        if (search && search.value) filterHeroes(search.value);
-        
-    } catch(e) {
+        HeroSearch.apply();
+    } catch (e) {
         console.error('Heroes loading error', e);
     }
 }
@@ -319,12 +403,11 @@ function renderHeroGroup(cardId, listId, heroes, show, guessed) {
     const list = document.getElementById(listId);
     if (!card || !list) return;
     list.innerHTML = '';
-    
+
     if (heroes.length === 0) {
         card.style.display = 'none';
         return;
     }
-    
     card.style.display = '';
     card.classList.toggle('ruled-out', !show);
     heroes.forEach(hero => {
@@ -402,55 +485,45 @@ function clearSelection() {
     if (gem) gem.className = 'attr-gem';
 }
 
-function filterHeroes(query) {
-    const q = query.trim().toLowerCase();
-    const pool = document.getElementById('heroes');
-    if (pool) pool.classList.toggle('searching', q.length > 0);
-    document.querySelectorAll('.hero-card').forEach(card => {
-        card.classList.toggle('match', q.length > 0 && card.dataset.name.includes(q));
-    });
-}
-
-// Enter in the search box picks the first available match.
-function handleSearchKey(event) {
-    if (event.key !== 'Enter') return;
-    const first = document.querySelector('.hero-card.match:not(:disabled)');
-    if (first) first.click();
-}
-
 async function submitGuess() {
-    if(!selectedHeroID) return;
+    if (!selectedHeroID || !currentRoundID) return;
+    const submitBtn = document.getElementById('submit');
+    submitBtn.disabled = true;
     playLockIn();
-    
+
+    const guessID = selectedHeroID;
     try {
-        const res = await fetch(`${API_BASE}/round`, {
+        const game = await apiFetch('/round', {
             method: 'POST',
-            headers: {
-                'Authorization': `Bearer ${token}`,
-                'Content-Type': 'application/json'
-            },
-            body: JSON.stringify({ round_id: currentRoundID, guess_id: selectedHeroID })
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ round_id: currentRoundID, guess_id: guessID })
         });
-        
-        const game = await res.json();
-        if (!res.ok) {
-            alert('Error submitting: ' + (game.message || 'Unknown error'));
+        setAttempts(game.attempts);
+        if (game.status !== 'won') addGuessedHero(currentRoundID, guessID);
+        playGuessSound(game);
+        if (game.status && game.status !== 'playing') {
+            loadScore();
+            showEndScreen(game.status, game.correct_hero);
             return;
         }
-        updateAttempts(game.attempts);
-        if (game.status !== 'won') addGuessedHero(currentRoundID, selectedHeroID);
+        if (game.message) showToast(game.message);
+        renderGame(game);
+        await loadHeroes(game.hero_attribute);
+    } catch (e) {
+        submitBtn.disabled = false;
+        showToast(e.message || 'Could not submit guess');
+        console.error('Error submitting guess', e);
+    }
+}
 
-
-        if (game.status && game.status !== 'playing') {
-            showEndScreen(game.status, game.correct_hero);
-        } else {
-            if (game.message) {
-                showToast(game.message); 
-            }
-            loadGame();
-        }
-    } catch(e) {
-        console.error('Error submitting result', e);
+// Every wrong guess (including the last one) gets a clip from the big pool;
+// a correct guess gets an announcer line for how fast it was found.
+function playGuessSound(game) {
+    if (game.status === 'won') {
+        const attempts = Number(game.attempts) || 0;
+        GameSounds.play(`win${Math.min(attempts, MAX_ATTEMPTS - 1)}`);
+    } else {
+        GameSounds.play('wrong');
     }
 }
 
@@ -458,39 +531,34 @@ function showEndScreen(status, correctHero) {
     const overlay = document.getElementById('end-screen');
     const message = document.getElementById('end-message');
     const icon = document.getElementById('end-icon');
-    
     if (!overlay) return;
 
-    if (status === 'won') {
-        icon.innerHTML = '<span class="material-icon" style="color: #69f0ae; font-size: 64px;">verified</span>';
-        message.innerHTML = `You won!<br><span style="color: var(--md-sys-color-primary); font-size: 20px; font-weight: normal;">Correct answer: ${correctHero || ''}</span>`;
-    } else {
-        icon.innerHTML = '<span class="material-icon" style="color: #ff5252; font-size: 64px;">cancel</span>';
-        message.innerHTML = `You were wrong!<br><span style="color: var(--md-sys-color-primary); font-size: 20px; font-weight: normal;">The hero was: ${correctHero || ''}</span>`;
-    }
-    
+    const won = status === 'won';
+    icon.innerHTML = won
+        ? '<span class="material-icon" style="color: #69f0ae; font-size: 64px;">verified</span>'
+        : '<span class="material-icon" style="color: #ff5252; font-size: 64px;">cancel</span>';
+    const label = won ? 'Correct answer' : 'The hero was';
+    message.innerHTML = `${won ? 'You won!' : 'You were wrong!'}<br><span style="color: var(--md-sys-color-primary); font-size: 20px; font-weight: normal;">${label}: ${escapeHtml(correctHero)}</span>`;
     overlay.classList.add('visible');
 }
 
 function hideEndScreen() {
-    const overlay = document.getElementById('end-screen');
-    if (overlay) overlay.classList.remove('visible');
+    document.getElementById('end-screen')?.classList.remove('visible');
 }
 
 function startNewRound() {
     hideEndScreen();
-    loadGame(); 
+    loadGame();
 }
+
+let toastTimer = null;
 
 function showToast(message) {
     const toast = document.getElementById('toast-message');
     if (!toast) return;
-    
-    toast.innerHTML = `<span class="material-icon" style="vertical-align: middle; margin-right: 8px;">error</span>${message}`;
+    toast.innerHTML = '<span class="material-icon" style="vertical-align: middle; margin-right: 8px;">error</span>';
+    toast.appendChild(document.createTextNode(message));
     toast.classList.add('show');
-    
-    // Automatically hide it after 3 seconds
-    setTimeout(() => {
-        toast.classList.remove('show');
-    }, 3000);
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toast.classList.remove('show'), 3000);
 }
