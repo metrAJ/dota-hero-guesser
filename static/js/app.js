@@ -238,6 +238,13 @@ function updateAttempts(attempts) {
     const attemptsEl = document.getElementById('attempts-display');
     if (attemptsEl) attemptsEl.innerText = `Attempts: ${attempts}`;
 
+    const triesLeft = document.getElementById('tries-left');
+    if (triesLeft) {
+        const left = Math.max(MAX_ATTEMPTS - attempts, 0);
+        triesLeft.textContent = left;
+        triesLeft.parentElement.classList.toggle('danger', left <= 1);
+    }
+
     const pips = document.getElementById('attempt-pips');
     if (pips) {
         pips.innerHTML = '';
@@ -360,11 +367,23 @@ function selectHero(hero, cardElement) {
     if (img) { img.src = hero.image_url; img.alt = hero.name; img.hidden = false; }
     if (placeholder) placeholder.hidden = true;
     if (name) name.textContent = hero.name;
+    const gem = document.getElementById('selected-attr');
+    if (gem) gem.className = `attr-gem attr-${hero.type}`;
     if (panel) {
         panel.classList.remove('flash');
         void panel.offsetWidth; // restart the animation
         panel.classList.add('flash', 'has-pick');
     }
+}
+
+// Purely visual: gold sweep over the pick panel when a guess is locked in.
+function playLockIn() {
+    const panel = document.getElementById('selected-hero');
+    if (!panel) return;
+    panel.classList.remove('locking');
+    void panel.offsetWidth;
+    panel.classList.add('locking');
+    setTimeout(() => panel.classList.remove('locking'), 900);
 }
 
 function clearSelection() {
@@ -379,6 +398,8 @@ function clearSelection() {
     if (placeholder) placeholder.hidden = false;
     if (name) name.textContent = 'Select a hero';
     if (panel) panel.classList.remove('has-pick', 'flash');
+    const gem = document.getElementById('selected-attr');
+    if (gem) gem.className = 'attr-gem';
 }
 
 function filterHeroes(query) {
@@ -399,6 +420,7 @@ function handleSearchKey(event) {
 
 async function submitGuess() {
     if(!selectedHeroID) return;
+    playLockIn();
     
     try {
         const res = await fetch(`${API_BASE}/round`, {

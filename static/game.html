@@ -7,7 +7,7 @@
 
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@300;400;500;700&family=Roboto+Condensed:wght@400;700&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@300;400;500;700&family=Roboto+Condensed:wght@400;700&family=Cinzel:wght@600;800&display=swap" rel="stylesheet">
     <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200" rel="stylesheet" />
     <link rel="stylesheet" href="/static/css/style.css">
     <link rel="stylesheet" href="/static/css/game.css">
@@ -21,24 +21,31 @@
                 <button class="btn pick-btn-ghost" onclick="goHome()">
                     <span class="material-icon">arrow_back</span> Main page
                 </button>
-            </div>
-
-            <div class="topbar-center">
-                <div class="phase-label">Pick phase</div>
-                <div class="phase-title">Guess the hero</div>
                 <div class="phase-round" id="round-display">Round —</div>
             </div>
 
-            <div class="topbar-right">
-                <div class="attempts-block">
-                    <div class="topbar-caption">Attempts</div>
+            <div class="topbar-center">
+                <div class="side-block side-wins">
+                    <div class="side-label">Victories</div>
+                    <div id="score-wins" class="side-value">0</div>
+                </div>
+
+                <div class="phase-clock">
+                    <div class="phase-label">Pick phase</div>
+                    <div class="clock-value"><span id="tries-left">5</span></div>
+                    <div class="clock-caption">tries left</div>
                     <div class="attempt-pips" id="attempt-pips"></div>
                     <div id="attempts-display" class="attempts-text">Attempts: 0</div>
                 </div>
-                <div class="score-block">
-                    <div class="topbar-caption">Record</div>
-                    <div class="score-value"><span id="score-wins" class="score-win">0</span><span class="score-sep">–</span><span id="score-losses" class="score-loss">0</span></div>
+
+                <div class="side-block side-losses">
+                    <div class="side-label">Defeats</div>
+                    <div id="score-losses" class="side-value">0</div>
                 </div>
+            </div>
+
+            <div class="topbar-right">
+                <div class="plus-badge"><span class="plus-gem"></span> Guesser<b>+</b></div>
             </div>
         </header>
 
@@ -86,7 +93,7 @@
                         </div>
                     </div>
                     <div class="selected-meta">
-                        <div class="selected-caption">Your pick</div>
+                        <div class="selected-caption"><span class="attr-gem" id="selected-attr"></span> Your pick</div>
                         <div class="selected-name" id="selected-hero-name">Select a hero</div>
                     </div>
                 </div>
