@@ -24,6 +24,12 @@ const (
 	// it keeps a sync every 30 minutes inside the free tier's daily quota,
 	// even when the newest pages are full of event-mode games.
 	maxPagesPerRun = 15
+	// When a page has no usable match (e.g. it is all event-mode games),
+	// the next request jumps further back in match IDs instead of reading
+	// the adjacent page. Dota assigns roughly 2,000 match IDs a minute, so
+	// the jump starts near 2 minutes and doubles up to about 4 hours.
+	initialSkipMatchIDs = 5_000
+	maxSkipMatchIDs     = 500_000
 )
 
 type ScraperRepository interface {
@@ -91,6 +97,7 @@ func (s *DotaScraper) SeedPuzzles(ctx context.Context, limit int) error {
 	processedGames := 0
 	savedPuzzles := 0
 	pages := 0
+	skip := uint64(0)
 	for processedGames < limit && pages < maxPagesPerRun {
 		var matches []models.PublicMatch
 		err := s.withRateLimitRetry(ctx, func() error {
@@ -110,7 +117,8 @@ func (s *DotaScraper) SeedPuzzles(ctx context.Context, limit int) error {
 			// The API did not move backwards; stop instead of looping forever.
 			break
 		}
-		for _, match := range extractValidMatches(matches, processedMatches) {
+		valid := extractValidMatches(matches, processedMatches)
+		for _, match := range valid {
 			if processedGames >= limit {
 				break
 			}
@@ -139,13 +147,32 @@ func (s *DotaScraper) SeedPuzzles(ctx context.Context, limit int) error {
 			}
 			processedGames++
 		}
-		lessThan = oldest
+		lessThan, skip = nextPageCursor(oldest, skip, len(valid) > 0)
 		if err := s.wait(ctx); err != nil {
 			return err
 		}
 	}
 	log.Printf("scraper: %d puzzles added from %d matches (%d pages)", savedPuzzles, processedGames, pages)
 	return nil
+}
+
+// nextPageCursor picks the match ID the next page should start below. After a
+// page with usable matches it continues right below that page; after an empty
+// one it jumps back by a growing gap to get past long runs of event games.
+func nextPageCursor(oldest, skip uint64, pageHadMatches bool) (lessThan, nextSkip uint64) {
+	if pageHadMatches {
+		return oldest, 0
+	}
+	switch {
+	case skip == 0:
+		skip = initialSkipMatchIDs
+	case skip < maxSkipMatchIDs:
+		skip = min(skip*2, maxSkipMatchIDs)
+	}
+	if skip >= oldest {
+		return 1, skip
+	}
+	return oldest - skip, skip
 }
 
 // withRateLimitRetry runs call, and when OpenDota says the minute's quota is
