@@ -9,15 +9,19 @@ import (
 const (
 	gameModeTurbo                   = 23
 	minimumTurboGameDurationSeconds = 30 * 60 // 30m
+	requiredMainItems               = 6
+	// Player slots 0-127 are Radiant, 128-255 are Dire.
+	direSlotStart = 128
 )
 
-func extractValidMatches(getheredMatches []models.PublicMatch, processedMatches map[uint64]bool) []models.PublicMatch {
-	validMatches := make([]models.PublicMatch, 0, len(getheredMatches)/2)
-	for _, m := range getheredMatches {
+// extractValidMatches keeps long Turbo games that have not been processed yet.
+func extractValidMatches(gatheredMatches []models.PublicMatch, processedMatches map[uint64]bool) []models.PublicMatch {
+	validMatches := make([]models.PublicMatch, 0, len(gatheredMatches)/2)
+	for _, m := range gatheredMatches {
 		if processedMatches[m.MatchID] {
 			continue
 		}
-		if m.Duration < minimumTurboGameDurationSeconds && m.GameMode != gameModeTurbo {
+		if m.GameMode != gameModeTurbo || m.Duration < minimumTurboGameDurationSeconds {
 			continue
 		}
 		validMatches = append(validMatches, m)
@@ -25,37 +29,38 @@ func extractValidMatches(getheredMatches []models.PublicMatch, processedMatches 
 	return validMatches
 }
 
+// extractPuzzles builds one puzzle per player who finished with a full
+// inventory of six main items.
 func extractPuzzles(match *models.MatchDetailsResponse) []models.Puzzle {
 	var validPuzzles []models.Puzzle
 	for _, p := range match.Players {
-		var mainItemIDs []int64
-		for _, itemID := range []int64{p.Item0, p.Item1, p.Item2, p.Item3, p.Item4, p.Item5} {
-			if itemID != 0 {
-				mainItemIDs = append(mainItemIDs, itemID)
-			}
-		}
-		// Must be at least 6 main items
-		if len(mainItemIDs) < 6 {
+		if p.HeroID == 0 {
 			continue
 		}
-
-		var backpackItemIDs []int64
-		for _, itemID := range []int64{p.BackPack0, p.BackPack1, p.BackPack2} {
-			if itemID != 0 {
-				backpackItemIDs = append(backpackItemIDs, itemID)
-			}
+		mainItemIDs := nonZero(p.Item0, p.Item1, p.Item2, p.Item3, p.Item4, p.Item5)
+		if len(mainItemIDs) < requiredMainItems {
+			continue
 		}
-		// Check if the player won the match with these items
-		isRadiant := p.PlayerSlot < 128
-		playerWon := isRadiant == match.RadiantWin
-		// Fill the puzzle struct and add to the list of valid puzzles
+		backpackItemIDs := nonZero(p.BackPack0, p.BackPack1, p.BackPack2)
+
+		isRadiant := p.PlayerSlot < direSlotStart
 		validPuzzles = append(validPuzzles, models.Puzzle{
 			MatchID:     match.MatchID,
 			HeroID:      p.HeroID,
 			ItemIDs:     pq.Int64Array(mainItemIDs),
 			BackPackIDs: pq.Int64Array(backpackItemIDs),
-			IsWon:       playerWon,
+			IsWon:       isRadiant == match.RadiantWin,
 		})
 	}
 	return validPuzzles
+}
+
+func nonZero(ids ...int64) []int64 {
+	out := make([]int64, 0, len(ids))
+	for _, id := range ids {
+		if id != 0 {
+			out = append(out, id)
+		}
+	}
+	return out
 }

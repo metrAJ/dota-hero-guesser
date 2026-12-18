@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="uk">
+<html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -20,6 +20,9 @@
             <div class="topbar-left">
                 <button class="btn pick-btn-ghost" onclick="goHome()">
                     <span class="material-icon">arrow_back</span> Main page
+                </button>
+                <button class="btn pick-btn-ghost sound-toggle" type="button" aria-pressed="true" title="Sound on — click to mute">
+                    <span class="material-icon">volume_up</span>
                 </button>
                 <div class="phase-round" id="round-display">Round —</div>
             </div>
@@ -54,10 +57,7 @@
         <main class="pick-layout">
             <section class="pick-pool">
                 <div class="pool-toolbar">
-                    <div class="pool-search">
-                        <span class="material-icon">search</span>
-                        <input id="hero-search" type="text" placeholder="Search heroes…" autocomplete="off" oninput="filterHeroes(this.value)" onkeydown="handleSearchKey(event)">
-                    </div>
+                    <div class="pool-tip"><span class="material-icon">keyboard</span> Start typing to find a hero</div>
                     <div class="pool-legend">
                         <span><i class="legend-dot legend-guessed"></i> Guessed</span>
                         <span><i class="legend-dot legend-out"></i> Ruled out</span>
@@ -144,6 +144,8 @@
         </div>
     </div>
 
+    <script src="/static/js/sounds.js"></script>
+    <script src="/static/js/hero-search.js"></script>
     <script src="/static/js/app.js"></script>
 </body>
 </html>

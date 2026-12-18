@@ -2,104 +2,161 @@ package scraper
 
 import (
 	"context"
-	"doproj/internal/models"
 	"fmt"
+	"log"
 	"time"
+
+	"doproj/internal/models"
 )
 
+// requestDelay keeps the scraper under the OpenDota free tier limit of 60
+// requests per minute.
+const requestDelay = time.Second
+
 type ScraperRepository interface {
-	SaveHero(hero *models.Hero) error
-	SaveItem(item *models.Item) error
-	SavePuzzle(puzzle *models.Puzzle) error
+	SaveHeroes(ctx context.Context, heroes []models.Hero) error
+	SaveItems(ctx context.Context, items []models.Item) error
+	SavePuzzle(ctx context.Context, puzzle *models.Puzzle) error
 	GetProcessedMatchIDs(ctx context.Context) (map[uint64]bool, error)
 }
 
 type DataProvider interface {
 	FetchHeroes(ctx context.Context) ([]models.Hero, error)
 	FetchItems(ctx context.Context) ([]models.Item, error)
-	FetchPublicMatches(ctx context.Context) ([]models.PublicMatch, error)
-	FetchMatchDetales(ctx context.Context, matchID uint64) (*models.MatchDetailsResponse, error)
+	FetchPublicMatches(ctx context.Context, lessThan uint64) ([]models.PublicMatch, error)
+	FetchMatchDetails(ctx context.Context, matchID uint64) (*models.MatchDetailsResponse, error)
 }
 
 type DotaScraper struct {
 	repo         ScraperRepository
 	dataProvider DataProvider
+	delay        time.Duration
 }
 
 func NewScraper(repo ScraperRepository, dataProvider DataProvider) *DotaScraper {
 	return &DotaScraper{
 		repo:         repo,
 		dataProvider: dataProvider,
+		delay:        requestDelay,
 	}
 }
 
 func (s *DotaScraper) SeedHeroes(ctx context.Context) error {
 	heroes, err := s.dataProvider.FetchHeroes(ctx)
 	if err != nil {
-		return fmt.Errorf("dataProvider.FetchHeroes: %w", err)
+		return fmt.Errorf("fetch heroes: %w", err)
 	}
-	for _, hero := range heroes {
-		if err := s.repo.SaveHero(&hero); err != nil {
-			fmt.Println("repo.SaveHero: %w", err)
-		}
+	if err := s.repo.SaveHeroes(ctx, uniqueByID(heroes, func(h models.Hero) uint { return h.ID })); err != nil {
+		return fmt.Errorf("save heroes: %w", err)
 	}
-	fmt.Println("Heroes synced")
+	log.Printf("scraper: %d heroes synced", len(heroes))
 	return nil
 }
 
 func (s *DotaScraper) SeedItems(ctx context.Context) error {
 	items, err := s.dataProvider.FetchItems(ctx)
 	if err != nil {
-		return fmt.Errorf("dataProvider.FetchItems: %w", err)
+		return fmt.Errorf("fetch items: %w", err)
 	}
-	for _, item := range items {
-		if err := s.repo.SaveItem(&item); err != nil {
-			fmt.Println("repo.SaveItem: %w", err)
-		}
+	if err := s.repo.SaveItems(ctx, uniqueByID(items, func(i models.Item) uint { return i.ID })); err != nil {
+		return fmt.Errorf("save items: %w", err)
 	}
-	fmt.Println("Items synced")
+	log.Printf("scraper: %d items synced", len(items))
 	return nil
 }
 
+// SeedPuzzles walks the public match list backwards in time and turns up to
+// limit new, eligible matches into puzzles.
 func (s *DotaScraper) SeedPuzzles(ctx context.Context, limit int) error {
-	// Get random matches
-	matches, err := s.dataProvider.FetchPublicMatches(ctx)
-	if err != nil {
-		return fmt.Errorf("dataProvider.FetchItems: %w", err)
-	}
-	// Get map of already processed matche IDs from DB
 	processedMatches, err := s.repo.GetProcessedMatchIDs(ctx)
 	if err != nil {
-		return fmt.Errorf("repo.GetProcessedMatchIDs: %w", err)
+		return fmt.Errorf("load processed matches: %w", err)
 	}
-	// Extract unique matches, that satisfy our puzzle goal
-	validMatches := extractValidMatches(matches, processedMatches)
+	var lessThan uint64
 	processedGames := 0
 	savedPuzzles := 0
-	for _, m := range validMatches {
-		if processedGames >= limit {
+	for processedGames < limit {
+		matches, err := s.dataProvider.FetchPublicMatches(ctx, lessThan)
+		if err != nil {
+			return fmt.Errorf("fetch public matches: %w", err)
+		}
+		if len(matches) == 0 {
 			break
 		}
-		// Get match detales for puzzles
-		matchDetales, err := s.dataProvider.FetchMatchDetales(ctx, m.MatchID)
-		if err != nil {
-			return fmt.Errorf("dataProvider.FetchMatchDetales: %w", err)
+		oldest := oldestMatchID(matches)
+		if lessThan != 0 && oldest >= lessThan {
+			// The API did not move backwards; stop instead of looping forever.
+			break
 		}
-		if matchDetales == nil {
-			continue
-		}
-		// Extract puzzles from match detales
-		puzzles := extractPuzzles(matchDetales)
-		// Save puzzles
-		for _, puzzle := range puzzles {
-			err := s.repo.SavePuzzle(&puzzle)
-			if err == nil {
+		for _, match := range extractValidMatches(matches, processedMatches) {
+			if processedGames >= limit {
+				break
+			}
+			if err := s.wait(ctx); err != nil {
+				return err
+			}
+			processedMatches[match.MatchID] = true
+			matchDetails, err := s.dataProvider.FetchMatchDetails(ctx, match.MatchID)
+			if err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				log.Printf("scraper: skip match %d: %v", match.MatchID, err)
+				continue
+			}
+			for _, puzzle := range extractPuzzles(matchDetails) {
+				if err := s.repo.SavePuzzle(ctx, &puzzle); err != nil {
+					return fmt.Errorf("save puzzle for match %d: %w", match.MatchID, err)
+				}
 				savedPuzzles++
 			}
+			processedGames++
 		}
-		processedGames++
-		time.Sleep(time.Second / 2)
+		lessThan = oldest
+		if err := s.wait(ctx); err != nil {
+			return err
+		}
 	}
-	fmt.Printf("( %d ) Puzzles added", savedPuzzles)
+	log.Printf("scraper: %d puzzles added from %d matches", savedPuzzles, processedGames)
 	return nil
+}
+
+// uniqueByID drops later entries that repeat an ID; one upsert statement
+// cannot touch the same row twice.
+func uniqueByID[T any](rows []T, id func(T) uint) []T {
+	seen := make(map[uint]struct{}, len(rows))
+	out := rows[:0:0]
+	for _, row := range rows {
+		if _, dup := seen[id(row)]; dup {
+			continue
+		}
+		seen[id(row)] = struct{}{}
+		out = append(out, row)
+	}
+	return out
+}
+
+func oldestMatchID(matches []models.PublicMatch) uint64 {
+	oldest := matches[0].MatchID
+	for _, m := range matches[1:] {
+		if m.MatchID < oldest {
+			oldest = m.MatchID
+		}
+	}
+	return oldest
+}
+
+// wait pauses between API calls and returns early if ctx is cancelled.
+func (s *DotaScraper) wait(ctx context.Context) error {
+	if s.delay <= 0 {
+		return ctx.Err()
+	}
+	timer := time.NewTimer(s.delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }

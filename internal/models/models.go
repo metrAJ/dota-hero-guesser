@@ -6,9 +6,12 @@ import (
 )
 
 const (
-	StatusPlaying = "playing"
-	StatusWon     = "won"
-	StatusLost    = "lost"
+	StatusPlaying   = "playing"
+	StatusWon       = "won"
+	StatusLost      = "lost"
+	StatusCompleted = "completed"
+	StatusDraw      = "draw"
+	StatusAborted   = "aborted"
 )
 
 type User struct {
@@ -22,9 +25,9 @@ type User struct {
 type UserHistory struct {
 	ID       uint   `gorm:"primaryKey" json:"id"`
 	UserID   uint   `gorm:"index:idx_active_game" json:"user_id"`
-	User     User   `gorm:"foreignKey:UserID"`
+	User     User   `gorm:"foreignKey:UserID" json:"-"`
 	PuzzleID uint   `json:"puzzle_id"`
-	Puzzle   Puzzle `gorm:"foreignKey:PuzzleID"`
+	Puzzle   Puzzle `gorm:"foreignKey:PuzzleID" json:"-"`
 	Attempts int    `gorm:"default:0" json:"attempts"`
 	Status   string `gorm:"index:idx_active_game;default:'playing'" json:"status"`
 }
@@ -40,7 +43,7 @@ type MultiplayerMatch struct {
 	PuzzleID uint   `json:"puzzle_id"`
 	Puzzle   Puzzle `gorm:"foreignKey:PuzzleID" json:"puzzle"`
 	Status   string `gorm:"default:'playing'" json:"status"`
-	WinnerId uint   `json:"winner_id"`
+	WinnerID uint   `json:"winner_id"`
 }
 
 type Item struct {
@@ -53,20 +56,22 @@ type Hero struct {
 	ID       uint   `gorm:"primaryKey" json:"id"`
 	Name     string `json:"name"`
 	ImageURL string `json:"image_url"`
-	Type     string `json:"type"` //strength, agility, intelligence, universal
+	Type     string `json:"type"` // primary attribute: str, agi, int or all
 }
 
+// PublicMatch is one entry of the OpenDota public match list.
 type PublicMatch struct {
 	MatchID  uint64 `json:"match_id"`
 	Duration int    `json:"duration"`
 	GameMode int    `json:"game_mode"`
 }
 
+// Puzzle is one player's final build from a real match: guess the hero.
 type Puzzle struct {
 	ID          uint          `gorm:"primaryKey" json:"id"`
 	MatchID     uint64        `json:"match_id"`
 	HeroID      uint          `json:"hero_id"`
-	Hero        Hero          `gorm:"foreignKey:HeroID"`
+	Hero        Hero          `gorm:"foreignKey:HeroID" json:"-"`
 	ItemIDs     pq.Int64Array `gorm:"type:integer[]" json:"item_ids"`
 	BackPackIDs pq.Int64Array `gorm:"type:integer[]" json:"backpack_ids"`
 	IsWon       bool          `gorm:"not null" json:"is_won"`
@@ -80,7 +85,7 @@ type GameStateResponse struct {
 
 	MainItems     []Item `json:"main_items,omitempty"`
 	MatchWon      *bool  `json:"is_won,omitempty"`
-	BackpackItems []Item `json:"backpack_items"`
+	BackpackItems []Item `json:"backpack_items,omitempty"`
 	HeroAttribute string `json:"hero_attribute,omitempty"`
 	CorrectHero   string `json:"correct_hero,omitempty"`
 }

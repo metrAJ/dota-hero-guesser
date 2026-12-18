@@ -2,22 +2,26 @@ package database
 
 import (
 	"context"
+	"fmt"
+	"time"
+
 	"doproj/internal/config"
-	"log"
 
 	"github.com/redis/go-redis/v9"
 )
 
-func InitRedis(cfg *config.Config) *redis.Client {
+func InitRedis(cfg *config.Config) (*redis.Client, error) {
 	rdb := redis.NewClient(&redis.Options{
 		Addr:     cfg.RedisHost,
 		Password: cfg.RedisPassword,
 		DB:       0,
 	})
 
-	if err := rdb.Ping(context.Background()).Err(); err != nil {
-		log.Fatalf("Failed to connect to Redis: %v", err)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := rdb.Ping(ctx).Err(); err != nil {
+		_ = rdb.Close()
+		return nil, fmt.Errorf("connect to redis: %w", err)
 	}
-	log.Println("Connected to Redis successfully")
-	return rdb
+	return rdb, nil
 }

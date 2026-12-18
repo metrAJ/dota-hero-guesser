@@ -1,22 +1,25 @@
 package auth
 
 import (
-	"doproj/internal/config"
 	"errors"
 	"time"
+
+	"doproj/internal/config"
 
 	"github.com/golang-jwt/jwt/v5"
 )
 
+var ErrInvalidToken = errors.New("invalid token")
+
 type TokenManager struct {
 	secretKey []byte
-	tokenTTL  int
+	tokenTTL  time.Duration
 }
 
 func NewTokenManager(cfg *config.Config) *TokenManager {
 	return &TokenManager{
 		secretKey: []byte(cfg.JWTSecret),
-		tokenTTL:  cfg.JWTExpirationTime,
+		tokenTTL:  time.Duration(cfg.JWTExpirationTime) * time.Hour,
 	}
 }
 
@@ -26,13 +29,12 @@ type Claims struct {
 }
 
 func (m *TokenManager) GenerateToken(userID uint) (string, error) {
-	expirationTime := time.Now().Add(time.Duration(m.tokenTTL) * time.Hour)
-
+	now := time.Now()
 	claims := &Claims{
 		UserID: userID,
 		RegisteredClaims: jwt.RegisteredClaims{
-			ExpiresAt: jwt.NewNumericDate(expirationTime),
-			IssuedAt:  jwt.NewNumericDate(time.Now()),
+			ExpiresAt: jwt.NewNumericDate(now.Add(m.tokenTTL)),
+			IssuedAt:  jwt.NewNumericDate(now),
 		},
 	}
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
@@ -41,20 +43,15 @@ func (m *TokenManager) GenerateToken(userID uint) (string, error) {
 
 func (m *TokenManager) ValidateToken(tokenString string) (uint, error) {
 	claims := &Claims{}
-
-	token, err := jwt.ParseWithClaims(tokenString, claims, func(token *jwt.Token) (interface{}, error) {
-		if _, ok := token.Method.(*jwt.SigningMethodHMAC); !ok {
-			// Algorithm check
-			return nil, errors.New("unexpected signing method")
-		}
+	token, err := jwt.ParseWithClaims(tokenString, claims, func(*jwt.Token) (interface{}, error) {
 		return m.secretKey, nil
-	})
-	if err != nil {
-		return 0, err
-	}
-
-	if !token.Valid {
-		return 0, errors.New("invalid token")
+	},
+		// Pin the algorithm so a token signed with anything else is rejected.
+		jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}),
+		jwt.WithExpirationRequired(),
+	)
+	if err != nil || !token.Valid || claims.UserID == 0 {
+		return 0, ErrInvalidToken
 	}
 	return claims.UserID, nil
 }

@@ -1,54 +1,68 @@
 <!DOCTYPE html>
-<html lang="uk">
+<html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Dota Guesser - Dashboard</title>
-    
+
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@300;400;500;700&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@300;400;500;700&family=Roboto+Condensed:wght@400;700&family=Cinzel:wght@600;800&display=swap" rel="stylesheet">
     <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200" rel="stylesheet" />
     <link rel="stylesheet" href="/static/css/style.css">
+    <link rel="stylesheet" href="/static/css/game.css">
+    <link rel="stylesheet" href="/static/css/home.css">
 </head>
-<body>
-    <div class="view active" style="justify-content: center; align-items: center;">
-        <div class="dashboard" style="width: 100%; max-width: 800px; display: flex; flex-direction: column; gap: 24px;">
-            
-            <div class="card user-panel" style="text-align: center;">
-                <h2>Welcome to the Dota Guesser Game!</h2>
-                
-                <div class="stats-box" id="user-stats" style="margin: 20px 0; font-size: 16px;">
-                    <div style="color: var(--md-sys-color-on-surface-variant)">Loading stats...</div>
-                </div>
-                
-                <div style="display: flex; gap: 16px; flex-wrap: wrap; justify-content: center; margin-top: 24px;">
-                    <button class="btn btn-primary" onclick="window.location.href='/game'">
-                        <span class="material-icon">play_arrow</span> Solo Game
-                    </button>
-                    
-                   <button class="btn btn-primary" onclick="window.location.href='/duel'" style="background-color: #ff5252; color: white;">
-                        <span class="material-icon">sports_martial_arts</span> Duel (PvP)
-                    </button>
-                    
-                    <button class="btn btn-tonal" onclick="handleLogout()">
-                        <span class="material-icon">logout</span> Exit
-                    </button>
-                </div>
-            </div>
-            
-            <div class="card leaderboard-panel">
-                <h2 style="display: flex; align-items: center; justify-content: center; gap: 8px;">
-                    <span class="material-icon" style="color: gold;">emoji_events</span> Top Players
-                </h2>
-                <div id="top-players" class="top-players-list" style="margin-top: 16px; text-align: center; color: var(--md-sys-color-on-surface-variant);">
-                    Loading leaderboard...
-                </div>
-            </div>
+<body class="pick-screen home-screen">
+    <div class="pick-backdrop" aria-hidden="true"></div>
 
+    <main class="home-wrap">
+        <div class="gold-panel home-card">
+            <h1 class="brand-title home-title">Dota Guesser</h1>
+
+            <section class="home-stats" aria-label="Your stats">
+                <div class="home-player" id="player-name">…</div>
+                <div class="home-numbers">
+                    <span class="stat-chip stat-win"><b id="stat-wins">–</b> wins</span>
+                    <span class="stat-chip stat-loss"><b id="stat-losses">–</b> losses</span>
+                    <span class="stat-chip stat-rate"><b id="stat-rate">–</b> win rate</span>
+                </div>
+                <div class="rate-bar" aria-hidden="true"><div class="rate-bar-fill" id="stat-rate-bar"></div></div>
+                <div id="user-stats" class="stats-error" hidden></div>
+            </section>
+
+            <nav class="home-modes">
+                <a class="mode-btn" href="/game">
+                    <span class="mode-icon"><span class="material-icon">play_arrow</span></span>
+                    <span class="mode-label">
+                        <span class="mode-name">Solo</span>
+                        <span class="mode-sub">Hero Pick · 5 tries, hints on every miss</span>
+                    </span>
+                    <span class="material-icon mode-arrow">chevron_right</span>
+                </a>
+                <a class="mode-btn mode-btn-duel" href="/duel">
+                    <span class="mode-icon"><span class="material-icon">swords</span></span>
+                    <span class="mode-label">
+                        <span class="mode-name">Duel</span>
+                        <span class="mode-sub">Arena · first to name the hero wins</span>
+                    </span>
+                    <span class="material-icon mode-arrow">chevron_right</span>
+                </a>
+            </nav>
+
+            <section class="home-leaders">
+                <h2 class="panel-title"><span class="material-icon">emoji_events</span> Top players</h2>
+                <ol id="top-players" class="leader-list">
+                    <li class="leader-empty">Loading leaderboard…</li>
+                </ol>
+            </section>
+
+            <button class="home-logout" type="button" onclick="handleLogout()">
+                <span class="material-icon">logout</span> Log out
+            </button>
         </div>
-    </div>
+    </main>
 
-     <script src="/static/js/app.js"></script>
+    <script src="/static/js/app.js"></script>
 </body>
 </html>
