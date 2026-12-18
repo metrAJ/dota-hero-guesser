@@ -2,6 +2,9 @@ const API_BASE = window.location.origin;
 let token = localStorage.getItem('token');
 let currentRoundID = null;
 let selectedHeroID = null;
+let heroCache = null;
+const MAX_ATTEMPTS = 5;
+const ATTR_NAMES = { 'str': 'Strength', 'agi': 'Agility', 'int': 'Intelligence', 'all': 'Universal' };
 
 
 window.onload = () => {
@@ -159,12 +162,12 @@ async function loadGame() {
         if(res.status === 401) { handleLogout(); return; }
         const game = await res.json();
         
-        const attemptsEl = document.getElementById('attempts-display');
-        if (attemptsEl && game.attempts !== undefined) {
-            attemptsEl.innerText = `Attempts: ${game.attempts}`;
-        }
+        updateAttempts(game.attempts);
 
         currentRoundID = game.round_id;
+        const roundEl = document.getElementById('round-display');
+        if (roundEl && currentRoundID) roundEl.textContent = `Round #${currentRoundID}`;
+        loadScore();
         document.getElementById('game-message').textContent = game.message || '';
         
         displayItems(game.main_items, 'items');
@@ -172,7 +175,8 @@ async function loadGame() {
         if (game.backpack_items && game.backpack_items !== "[]" && game.backpack_items.length > 0) {
             displayItems(game.backpack_items, 'backpack');
         } else {
-            document.getElementById('backpack').innerHTML = '<span style="color: var(--md-sys-color-on-surface-variant); font-size: 14px;">Empty</span>';
+            const lockedText = (game.attempts || 0) >= 2 ? 'Empty' : 'Locked — revealed after 2 wrong guesses';
+            document.getElementById('backpack').innerHTML = `<span class="clue-empty">${lockedText}</span>`;
         }
         
         displayHints(game);
@@ -185,8 +189,7 @@ async function loadGame() {
 
         loadHeroes(game.hero_attribute);
         
-        selectedHeroID = null;
-        document.getElementById('submit').disabled = true;
+        clearSelection();
 
     } catch(e) {
         console.error(e);
@@ -219,64 +222,179 @@ function displayHints(game) {
         const wonText = game.is_won ? 'Win' : 'Loss';
         const color = game.is_won ? '#69f0ae' : '#ff5252';
         hints.innerHTML += `<div class="hint-chip" style="border-left: 3px solid ${color}">Dota Match Outcome: ${wonText}</div>`;
+    } else {
+        hints.innerHTML += `<div class="hint-chip hint-locked"><span class="material-icon">lock</span> Match outcome — after 1 wrong guess</div>`;
     }
     if (game.hero_attribute) {
-        const attrMap = { 'str': 'Strength', 'agi': 'Agility', 'int': 'Intelligence', 'all': 'Universal' };
-        const attrName = attrMap[game.hero_attribute] || game.hero_attribute;
-        hints.innerHTML += `<div class="hint-chip">Attribute: ${attrName}</div>`;
+        const attrName = ATTR_NAMES[game.hero_attribute] || game.hero_attribute;
+        hints.innerHTML += `<div class="hint-chip attr-chip-${game.hero_attribute}">Attribute: ${attrName}</div>`;
+    } else {
+        hints.innerHTML += `<div class="hint-chip hint-locked"><span class="material-icon">lock</span> Attribute — after 3 wrong guesses</div>`;
     }
+}
+
+function updateAttempts(attempts) {
+    if (attempts === undefined) return;
+    const attemptsEl = document.getElementById('attempts-display');
+    if (attemptsEl) attemptsEl.innerText = `Attempts: ${attempts}`;
+
+    const pips = document.getElementById('attempt-pips');
+    if (pips) {
+        pips.innerHTML = '';
+        for (let i = 0; i < MAX_ATTEMPTS; i++) {
+            const pip = document.createElement('span');
+            pip.className = 'attempt-pip' + (i < attempts ? ' used' : '');
+            pips.appendChild(pip);
+        }
+    }
+}
+
+async function loadScore() {
+    const winsEl = document.getElementById('score-wins');
+    const lossesEl = document.getElementById('score-losses');
+    if (!winsEl || !lossesEl) return;
+    try {
+        const res = await fetch(`${API_BASE}/stats`, {
+            headers: { 'Authorization': `Bearer ${token}` }
+        });
+        if (!res.ok) return;
+        const stats = await res.json();
+        winsEl.textContent = stats.wins;
+        lossesEl.textContent = stats.losses;
+    } catch(e) { /* score is decorative; ignore */ }
+}
+
+// Wrong guesses are remembered per round so they can be greyed out in the pool.
+function getGuessedHeroes(roundID) {
+    try {
+        return JSON.parse(sessionStorage.getItem(`guessed-${roundID}`) || '[]');
+    } catch(e) { return []; }
+}
+
+function addGuessedHero(roundID, heroID) {
+    const guessed = getGuessedHeroes(roundID);
+    if (!guessed.includes(heroID)) guessed.push(heroID);
+    sessionStorage.setItem(`guessed-${roundID}`, JSON.stringify(guessed));
 }
 
 async function loadHeroes(attributeHint) {
     try {
-        const res = await fetch(`${API_BASE}/heroes`);
-        if (!res.ok) throw new Error();
-        const heroes = await res.json();
+        if (!heroCache) {
+            const res = await fetch(`${API_BASE}/heroes`);
+            if (!res.ok) throw new Error();
+            heroCache = await res.json();
+        }
         
         const groups = { str: [], agi: [], int: [], all: [] };
-        heroes.forEach(h => { if(groups[h.type]) groups[h.type].push(h); });
+        heroCache.forEach(h => { if(groups[h.type]) groups[h.type].push(h); });
         
         Object.keys(groups).forEach(key => {
             groups[key].sort((a, b) => a.name.localeCompare(b.name));
         });
 
-        renderHeroGroup('group-str', 'strength-heroes', groups.str, attributeHint === 'str' || !attributeHint);
-        renderHeroGroup('group-agi', 'agility-heroes', groups.agi, attributeHint === 'agi' || !attributeHint);
-        renderHeroGroup('group-int', 'intelligence-heroes', groups.int, attributeHint === 'int' || !attributeHint);
-        renderHeroGroup('group-uni', 'universal-heroes', groups.all, attributeHint === 'all' || !attributeHint);
+        const guessed = getGuessedHeroes(currentRoundID);
+        renderHeroGroup('group-str', 'strength-heroes', groups.str, attributeHint === 'str' || !attributeHint, guessed);
+        renderHeroGroup('group-agi', 'agility-heroes', groups.agi, attributeHint === 'agi' || !attributeHint, guessed);
+        renderHeroGroup('group-int', 'intelligence-heroes', groups.int, attributeHint === 'int' || !attributeHint, guessed);
+        renderHeroGroup('group-uni', 'universal-heroes', groups.all, attributeHint === 'all' || !attributeHint, guessed);
+
+        const search = document.getElementById('hero-search');
+        if (search && search.value) filterHeroes(search.value);
         
     } catch(e) {
         console.error('Heroes loading error', e);
     }
 }
 
-function renderHeroGroup(cardId, listId, heroes, show) {
+// Groups ruled out by the attribute hint stay visible but greyed out and unclickable.
+function renderHeroGroup(cardId, listId, heroes, show, guessed) {
     const card = document.getElementById(cardId);
     const list = document.getElementById(listId);
     if (!card || !list) return;
     list.innerHTML = '';
     
-    if (!show || heroes.length === 0) {
+    if (heroes.length === 0) {
         card.style.display = 'none';
         return;
     }
     
-    card.style.display = 'block';
+    card.style.display = '';
+    card.classList.toggle('ruled-out', !show);
     heroes.forEach(hero => {
+        const isGuessed = guessed.includes(hero.id);
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'hero-card' + (isGuessed ? ' guessed' : '');
+        btn.dataset.heroId = hero.id;
+        btn.dataset.name = hero.name.toLowerCase();
+        btn.title = hero.name + (isGuessed ? ' (already guessed)' : '');
+        btn.disabled = !show || isGuessed;
+
         const img = document.createElement('img');
         img.src = hero.image_url;
         img.className = 'hero-img';
-        img.title = hero.name;
-        img.onclick = () => selectHero(hero.id, img);
-        list.appendChild(img);
+        img.alt = hero.name;
+        img.loading = 'lazy';
+        btn.appendChild(img);
+
+        const label = document.createElement('span');
+        label.className = 'hero-card-name';
+        label.textContent = hero.name;
+        btn.appendChild(label);
+
+        btn.onclick = () => selectHero(hero, btn);
+        list.appendChild(btn);
     });
 }
 
-function selectHero(id, imgElement) {
-    document.querySelectorAll('.hero-img').forEach(el => el.classList.remove('selected'));
-    imgElement.classList.add('selected');
-    selectedHeroID = id;
+function selectHero(hero, cardElement) {
+    document.querySelectorAll('.hero-card').forEach(el => el.classList.remove('selected'));
+    cardElement.classList.add('selected');
+    selectedHeroID = hero.id;
     document.getElementById('submit').disabled = false;
+
+    const img = document.getElementById('selected-hero-img');
+    const placeholder = document.getElementById('selected-placeholder');
+    const name = document.getElementById('selected-hero-name');
+    const panel = document.getElementById('selected-hero');
+    if (img) { img.src = hero.image_url; img.alt = hero.name; img.hidden = false; }
+    if (placeholder) placeholder.hidden = true;
+    if (name) name.textContent = hero.name;
+    if (panel) {
+        panel.classList.remove('flash');
+        void panel.offsetWidth; // restart the animation
+        panel.classList.add('flash', 'has-pick');
+    }
+}
+
+function clearSelection() {
+    selectedHeroID = null;
+    const submit = document.getElementById('submit');
+    if (submit) submit.disabled = true;
+    const img = document.getElementById('selected-hero-img');
+    const placeholder = document.getElementById('selected-placeholder');
+    const name = document.getElementById('selected-hero-name');
+    const panel = document.getElementById('selected-hero');
+    if (img) { img.hidden = true; img.removeAttribute('src'); }
+    if (placeholder) placeholder.hidden = false;
+    if (name) name.textContent = 'Select a hero';
+    if (panel) panel.classList.remove('has-pick', 'flash');
+}
+
+function filterHeroes(query) {
+    const q = query.trim().toLowerCase();
+    const pool = document.getElementById('heroes');
+    if (pool) pool.classList.toggle('searching', q.length > 0);
+    document.querySelectorAll('.hero-card').forEach(card => {
+        card.classList.toggle('match', q.length > 0 && card.dataset.name.includes(q));
+    });
+}
+
+// Enter in the search box picks the first available match.
+function handleSearchKey(event) {
+    if (event.key !== 'Enter') return;
+    const first = document.querySelector('.hero-card.match:not(:disabled)');
+    if (first) first.click();
 }
 
 async function submitGuess() {
@@ -297,10 +415,8 @@ async function submitGuess() {
             alert('Error submitting: ' + (game.message || 'Unknown error'));
             return;
         }
-        const attemptsEl = document.getElementById('attempts-display');
-        if (attemptsEl && game.attempts !== undefined) {
-            attemptsEl.innerText = `Attempts: ${game.attempts}`;
-        }
+        updateAttempts(game.attempts);
+        if (game.status !== 'won') addGuessedHero(currentRoundID, selectedHeroID);
 
 
         if (game.status && game.status !== 'playing') {
