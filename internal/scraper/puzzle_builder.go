@@ -6,22 +6,45 @@ import (
 	"github.com/lib/pq"
 )
 
+// OpenDota game_mode and lobby_type values.
 const (
-	gameModeTurbo                   = 23
-	minimumTurboGameDurationSeconds = 30 * 60 // 30m
-	requiredMainItems               = 6
+	gameModeAllPick       = 1
+	gameModeRankedAllPick = 22
+	gameModeTurbo         = 23
+
+	lobbyTypeMatchmaking = 0
+	lobbyTypeRanked      = 7
+)
+
+const (
+	requiredMainItems = 6
 	// Player slots 0-127 are Radiant, 128-255 are Dire.
 	direSlotStart = 128
 )
 
-// extractValidMatches keeps long Turbo games that have not been processed yet.
+// minimumDurationSeconds lists the game modes puzzles come from and how long a
+// match must last before players usually have six finished items. Turbo gets
+// there faster than normal games.
+var minimumDurationSeconds = map[int]int{
+	gameModeAllPick:       35 * 60,
+	gameModeRankedAllPick: 35 * 60,
+	gameModeTurbo:         30 * 60,
+}
+
+// extractValidMatches keeps long enough All Pick, Ranked All Pick and Turbo
+// games from normal or ranked matchmaking that have not been processed yet.
+// Custom lobbies, bot games and event modes are skipped.
 func extractValidMatches(gatheredMatches []models.PublicMatch, processedMatches map[uint64]bool) []models.PublicMatch {
 	validMatches := make([]models.PublicMatch, 0, len(gatheredMatches)/2)
 	for _, m := range gatheredMatches {
 		if processedMatches[m.MatchID] {
 			continue
 		}
-		if m.GameMode != gameModeTurbo || m.Duration < minimumTurboGameDurationSeconds {
+		if m.LobbyType != lobbyTypeMatchmaking && m.LobbyType != lobbyTypeRanked {
+			continue
+		}
+		minDuration, ok := minimumDurationSeconds[m.GameMode]
+		if !ok || m.Duration < minDuration {
 			continue
 		}
 		validMatches = append(validMatches, m)

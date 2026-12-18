@@ -5,6 +5,7 @@ import (
 	"context"
 	"doproj/internal/models"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,6 +18,10 @@ const (
 	// Item constants and parsed match details are each well over 1 MiB.
 	maxResponseBytes = 32 << 20
 )
+
+// ErrRateLimited is returned (wrapped) when OpenDota answers 429; the free
+// tier allows 60 requests a minute.
+var ErrRateLimited = errors.New("opendota rate limit exceeded")
 
 type OpenDotaClient struct {
 	httpClient *http.Client
@@ -51,6 +56,9 @@ func (c *OpenDotaClient) get(ctx context.Context, path string) ([]byte, error) {
 		snippet := body
 		if len(snippet) > 200 {
 			snippet = snippet[:200]
+		}
+		if response.StatusCode == http.StatusTooManyRequests {
+			return nil, fmt.Errorf("%w: %s", ErrRateLimited, bytes.TrimSpace(snippet))
 		}
 		return nil, fmt.Errorf("opendota status %d: %s", response.StatusCode, bytes.TrimSpace(snippet))
 	}

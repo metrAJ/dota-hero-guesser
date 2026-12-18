@@ -2,9 +2,12 @@ package scraper
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"testing"
 
 	"doproj/internal/models"
+	"doproj/pkg/opendota"
 )
 
 type fakeRepo struct {
@@ -27,12 +30,31 @@ func (f *fakeRepo) GetProcessedMatchIDs(context.Context) (map[uint64]bool, error
 
 type fakeProvider struct {
 	pages map[uint64][]models.PublicMatch
+	// rateLimited makes the next N public-match requests fail with a 429.
+	rateLimited int
+	pageCalls   int
 }
 
 func (f *fakeProvider) FetchHeroes(context.Context) ([]models.Hero, error) { return nil, nil }
 func (f *fakeProvider) FetchItems(context.Context) ([]models.Item, error)  { return nil, nil }
 func (f *fakeProvider) FetchPublicMatches(_ context.Context, lessThan uint64) ([]models.PublicMatch, error) {
-	return f.pages[lessThan], nil
+	f.pageCalls++
+	if f.rateLimited > 0 {
+		f.rateLimited--
+		return nil, fmt.Errorf("%w: minute limit", opendota.ErrRateLimited)
+	}
+	if page, ok := f.pages[lessThan]; ok {
+		return page, nil
+	}
+	if f.pages == nil {
+		// Endless feed of event-mode games, each page older than the last.
+		start := lessThan
+		if start == 0 {
+			start = 1_000_000
+		}
+		return []models.PublicMatch{{MatchID: start - 1, GameMode: 19, Duration: 3600}}, nil
+	}
+	return nil, nil
 }
 func (f *fakeProvider) FetchMatchDetails(_ context.Context, id uint64) (*models.MatchDetailsResponse, error) {
 	return &models.MatchDetailsResponse{
@@ -47,9 +69,9 @@ func (f *fakeProvider) FetchMatchDetails(_ context.Context, id uint64) (*models.
 }
 
 func TestSeedPuzzlesPagesBackwards(t *testing.T) {
-	long := minimumTurboGameDurationSeconds
+	long := minimumDurationSeconds[gameModeTurbo]
 	provider := &fakeProvider{pages: map[uint64][]models.PublicMatch{
-		0:  {{MatchID: 20, GameMode: gameModeTurbo, Duration: long}, {MatchID: 15, GameMode: 1, Duration: long}},
+		0:  {{MatchID: 20, GameMode: gameModeTurbo, Duration: long}, {MatchID: 15, GameMode: gameModeAllPick, Duration: long}}, // All Pick, too short
 		15: {{MatchID: 10, GameMode: gameModeTurbo, Duration: long}},
 	}}
 	repo := &fakeRepo{}
@@ -68,5 +90,49 @@ func TestSeedPuzzlesPagesBackwards(t *testing.T) {
 	}
 	if len(repo.puzzles[0].BackPackIDs) != 1 {
 		t.Fatalf("backpack = %v", repo.puzzles[0].BackPackIDs)
+	}
+}
+
+func TestSeedPuzzlesRetriesAfterRateLimit(t *testing.T) {
+	long := minimumDurationSeconds[gameModeTurbo]
+	provider := &fakeProvider{
+		pages:       map[uint64][]models.PublicMatch{0: {{MatchID: 5, GameMode: gameModeTurbo, Duration: long}}},
+		rateLimited: 2,
+	}
+	repo := &fakeRepo{}
+	s := NewScraper(repo, provider)
+	s.delay = 0
+	s.rateLimitPause = 0
+
+	if err := s.SeedPuzzles(context.Background(), 5); err != nil {
+		t.Fatalf("run should survive two 429s: %v", err)
+	}
+	if len(repo.puzzles) != 2 {
+		t.Fatalf("saved %d puzzles, want 2", len(repo.puzzles))
+	}
+}
+
+func TestSeedPuzzlesGivesUpAfterRepeatedRateLimits(t *testing.T) {
+	provider := &fakeProvider{rateLimited: maxRateLimitRetries + 1}
+	s := NewScraper(&fakeRepo{}, provider)
+	s.delay = 0
+	s.rateLimitPause = 0
+
+	err := s.SeedPuzzles(context.Background(), 5)
+	if !errors.Is(err, opendota.ErrRateLimited) {
+		t.Fatalf("err = %v, want rate limit error", err)
+	}
+}
+
+func TestSeedPuzzlesStopsAtPageLimit(t *testing.T) {
+	provider := &fakeProvider{} // only event-mode games, forever
+	s := NewScraper(&fakeRepo{}, provider)
+	s.delay = 0
+
+	if err := s.SeedPuzzles(context.Background(), 5); err != nil {
+		t.Fatal(err)
+	}
+	if provider.pageCalls != maxPagesPerRun {
+		t.Fatalf("fetched %d pages, want %d", provider.pageCalls, maxPagesPerRun)
 	}
 }

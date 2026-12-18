@@ -61,9 +61,10 @@ type Hero struct {
 
 // PublicMatch is one entry of the OpenDota public match list.
 type PublicMatch struct {
-	MatchID  uint64 `json:"match_id"`
-	Duration int    `json:"duration"`
-	GameMode int    `json:"game_mode"`
+	MatchID   uint64 `json:"match_id"`
+	Duration  int    `json:"duration"`
+	GameMode  int    `json:"game_mode"`
+	LobbyType int    `json:"lobby_type"`
 }
 
 // Puzzle is one player's final build from a real match: guess the hero.

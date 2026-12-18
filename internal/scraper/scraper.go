@@ -2,16 +2,29 @@ package scraper
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"time"
 
 	"doproj/internal/models"
+	"doproj/pkg/opendota"
 )
 
-// requestDelay keeps the scraper under the OpenDota free tier limit of 60
-// requests per minute.
-const requestDelay = time.Second
+const (
+	// requestDelay keeps the scraper under the OpenDota free tier limit of
+	// 60 requests per minute.
+	requestDelay = 1100 * time.Millisecond
+	// rateLimitPause is how long to wait after a 429 before trying again;
+	// OpenDota's limit is per minute.
+	rateLimitPause      = 65 * time.Second
+	maxRateLimitRetries = 3
+	// maxPagesPerRun bounds how far back one run pages through the public
+	// match list (100 matches a page). Together with the per-run game limit
+	// it keeps a sync every 30 minutes inside the free tier's daily quota,
+	// even when the newest pages are full of event-mode games.
+	maxPagesPerRun = 15
+)
 
 type ScraperRepository interface {
 	SaveHeroes(ctx context.Context, heroes []models.Hero) error
@@ -28,16 +41,18 @@ type DataProvider interface {
 }
 
 type DotaScraper struct {
-	repo         ScraperRepository
-	dataProvider DataProvider
-	delay        time.Duration
+	repo           ScraperRepository
+	dataProvider   DataProvider
+	delay          time.Duration
+	rateLimitPause time.Duration
 }
 
 func NewScraper(repo ScraperRepository, dataProvider DataProvider) *DotaScraper {
 	return &DotaScraper{
-		repo:         repo,
-		dataProvider: dataProvider,
-		delay:        requestDelay,
+		repo:           repo,
+		dataProvider:   dataProvider,
+		delay:          requestDelay,
+		rateLimitPause: rateLimitPause,
 	}
 }
 
@@ -75,11 +90,18 @@ func (s *DotaScraper) SeedPuzzles(ctx context.Context, limit int) error {
 	var lessThan uint64
 	processedGames := 0
 	savedPuzzles := 0
-	for processedGames < limit {
-		matches, err := s.dataProvider.FetchPublicMatches(ctx, lessThan)
+	pages := 0
+	for processedGames < limit && pages < maxPagesPerRun {
+		var matches []models.PublicMatch
+		err := s.withRateLimitRetry(ctx, func() error {
+			var err error
+			matches, err = s.dataProvider.FetchPublicMatches(ctx, lessThan)
+			return err
+		})
 		if err != nil {
 			return fmt.Errorf("fetch public matches: %w", err)
 		}
+		pages++
 		if len(matches) == 0 {
 			break
 		}
@@ -96,7 +118,12 @@ func (s *DotaScraper) SeedPuzzles(ctx context.Context, limit int) error {
 				return err
 			}
 			processedMatches[match.MatchID] = true
-			matchDetails, err := s.dataProvider.FetchMatchDetails(ctx, match.MatchID)
+			var matchDetails *models.MatchDetailsResponse
+			err := s.withRateLimitRetry(ctx, func() error {
+				var err error
+				matchDetails, err = s.dataProvider.FetchMatchDetails(ctx, match.MatchID)
+				return err
+			})
 			if err != nil {
 				if ctx.Err() != nil {
 					return ctx.Err()
@@ -117,8 +144,24 @@ func (s *DotaScraper) SeedPuzzles(ctx context.Context, limit int) error {
 			return err
 		}
 	}
-	log.Printf("scraper: %d puzzles added from %d matches", savedPuzzles, processedGames)
+	log.Printf("scraper: %d puzzles added from %d matches (%d pages)", savedPuzzles, processedGames, pages)
 	return nil
+}
+
+// withRateLimitRetry runs call, and when OpenDota says the minute's quota is
+// used up, waits for it to reset and tries again a few times instead of
+// abandoning the whole run.
+func (s *DotaScraper) withRateLimitRetry(ctx context.Context, call func() error) error {
+	for attempt := 0; ; attempt++ {
+		err := call()
+		if err == nil || !errors.Is(err, opendota.ErrRateLimited) || attempt >= maxRateLimitRetries {
+			return err
+		}
+		log.Printf("scraper: rate limited, retrying in %s", s.rateLimitPause)
+		if err := sleepCtx(ctx, s.rateLimitPause); err != nil {
+			return err
+		}
+	}
 }
 
 // uniqueByID drops later entries that repeat an ID; one upsert statement
@@ -148,10 +191,14 @@ func oldestMatchID(matches []models.PublicMatch) uint64 {
 
 // wait pauses between API calls and returns early if ctx is cancelled.
 func (s *DotaScraper) wait(ctx context.Context) error {
-	if s.delay <= 0 {
+	return sleepCtx(ctx, s.delay)
+}
+
+func sleepCtx(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
 		return ctx.Err()
 	}
-	timer := time.NewTimer(s.delay)
+	timer := time.NewTimer(d)
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
