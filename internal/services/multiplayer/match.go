@@ -80,6 +80,7 @@ type Match struct {
 	disconnectSeq map[uint]uint64
 
 	events chan GameEvent
+	sounds *soundBag
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -167,6 +168,7 @@ func NewMatch(dbm *models.MultiplayerMatch, players []*Player, puzzle *models.Pu
 		CurrentGuesses: make(map[uint]Guess),
 		disconnectSeq:  make(map[uint]uint64, len(players)),
 		events:         make(chan GameEvent, eventLoopBuffer),
+		sounds:         newSoundBag(),
 		ctx:            ctx,
 		cancel:         cancel,
 	}
@@ -307,6 +309,11 @@ func (m *Match) resolvePhase() {
 	m.stopTimer()
 
 	correctPlayers, resultsPayload := m.gradeGuesses()
+	// A round with a miss gets one shared clip. A winning round doesn't:
+	// the game-over sound follows right after.
+	if len(correctPlayers) == 0 && len(m.CurrentGuesses) > 0 {
+		resultsPayload["sound"] = m.sounds.pick(&roundMissSounds)
+	}
 	m.broadcast(MsgTypePhaseResults, resultsPayload)
 
 	if winnerID, ok := m.determinePhaseWinner(correctPlayers); ok {
@@ -392,6 +399,12 @@ func (m *Match) finish(status string, winnerID uint, gameOverPayload map[string]
 	m.stopTimer()
 	m.DBMatch.Status = status
 	m.DBMatch.WinnerID = winnerID
+	switch {
+	case status == models.StatusDraw:
+		gameOverPayload["sound"] = m.sounds.pick(&drawSounds)
+	case status == models.StatusCompleted && winnerID != 0:
+		gameOverPayload["sound"] = m.sounds.pick(&duelWinSounds)
+	}
 	m.broadcast(MsgTypeGameOver, gameOverPayload)
 	if m.saveResult != nil {
 		m.saveResult(m.DBMatch)

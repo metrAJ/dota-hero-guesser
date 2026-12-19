@@ -251,3 +251,10 @@ body.duel-screen .duel-topbar .topbar-right { align-self: center; }
     .team-side { --slot-w: clamp(36px, 9vw, 56px); }
     .miss-name { display: none; }
 }
+
+/* The volume slider takes room in the top bar: on narrower screens drop the
+   duplicate round label (the clock already shows the round) and shorten the slider. */
+@media (max-width: 1440px) {
+    .duel-topbar .topbar-left .phase-round { display: none; }
+    .duel-topbar .sound-volume { width: 64px; }
+}

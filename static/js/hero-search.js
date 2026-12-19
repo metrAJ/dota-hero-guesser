@@ -23,7 +23,10 @@ const HeroSearch = (() => {
     function onKeyDown(event) {
         if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
         const target = event.target;
-        if (target && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))) return;
+        // Text fields keep their keys. A range slider (the volume) doesn't use
+        // letters, so typing a hero name still works right after touching it.
+        const isSlider = target && target.tagName === 'INPUT' && target.type === 'range';
+        if (target && !isSlider && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))) return;
         if (!isEnabled()) return;
 
         const key = event.key;
