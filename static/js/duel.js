@@ -37,7 +37,7 @@ window.onload = async () => {
         window.location.href = '/login';
         return;
     }
-    GameSounds.init(['matchFound', 'wrong', 'oppMiss']);
+    GameSounds.init(['matchFound']);
     HeroSearch.init({
         pool: '#heroes',
         enabled: () => isArenaVisible() && !gameOver && !guessLocked
@@ -358,9 +358,9 @@ function handleServerMessage(msg) {
 
         case 'phase_results': {
             stopCountdown();
-            const missesBefore = [myWrongGuesses.length, opponentWrongGuesses.length];
             applyEliminatedHeroes(payload);
-            playRoundSound(missesBefore);
+            // The server picks one clip per round and sends it to both players.
+            GameSounds.playClip(payload.sound);
             setGameMessage(nextRoundMessage());
             break;
         }
@@ -373,13 +373,6 @@ function handleServerMessage(msg) {
             setGameMessage(typeof payload === 'string' ? payload : 'Error');
             break;
     }
-}
-
-// Your own wrong guess gets a clip from the big pool; a round where only the
-// opponent missed gets a taunt. Each browser picks on its own, unsynced.
-function playRoundSound([myBefore, oppBefore]) {
-    if (myWrongGuesses.length > myBefore) GameSounds.play('wrong');
-    else if (opponentWrongGuesses.length > oppBefore) GameSounds.play('oppMiss');
 }
 
 function nextRoundMessage() {
@@ -602,9 +595,8 @@ function handleGameOver(payload) {
                 statusText = 'Match completed!';
             }
     }
-    if (payload.reason === 'draw') GameSounds.play('draw');
-    else if (won) GameSounds.play('duelWin');
-    else if (payload.reason !== 'aborted') GameSounds.play('lose');
+    // Same clip for both players, chosen by the server.
+    GameSounds.playClip(payload.sound);
     showEndScreen(statusText, won, payload.hero_id);
     duelSocket?.close();
 }

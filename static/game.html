@@ -21,9 +21,12 @@
                 <button class="btn pick-btn-ghost" onclick="goHome()">
                     <span class="material-icon">arrow_back</span> Main page
                 </button>
-                <button class="btn pick-btn-ghost sound-toggle" type="button" aria-pressed="true" title="Sound on — click to mute">
-                    <span class="material-icon">volume_up</span>
-                </button>
+                <div class="sound-control">
+                    <button class="btn pick-btn-ghost sound-toggle" type="button" aria-pressed="true" title="Sound on — click to mute">
+                        <span class="material-icon">volume_up</span>
+                    </button>
+                    <input class="sound-volume" type="range" min="0" max="100" step="1" value="50" aria-label="Sound volume" title="Sound volume">
+                </div>
                 <div class="phase-round" id="round-display">Round —</div>
             </div>
 

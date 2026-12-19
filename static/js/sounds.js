@@ -1,12 +1,14 @@
 // Sound effects for game moments. Clips live in /static/sounds/.
-// A mute toggle (.sound-toggle buttons) is remembered in localStorage.
+// The mute button (.sound-toggle) and volume slider (.sound-volume) are
+// remembered in localStorage.
 //
-// Each player's browser picks its own sounds; nothing is synced between
-// players, so two people in the same duel usually hear different clips.
+// Solo picks its own clips here. In a duel the server picks each clip and
+// sends its name to both players (playClip), so they hear the same sound.
 const GameSounds = (() => {
     const BASE = '/static/sounds/';
-    const VOLUME = 0.5;
+    const DEFAULT_VOLUME = 0.5;
     const MUTE_KEY = 'soundMuted';
+    const VOLUME_KEY = 'soundVolume';
     const BAG_KEY = 'soundBag:';
 
     // Every wrong guess draws from this one pool (solo and duel alike).
@@ -28,21 +30,19 @@ const GameSounds = (() => {
         win2: ['triple-kill'],
         win3: ['double-kill'],
         win4: ['absolute-classic'],
-        // Duel
+        // Duel: round and end-of-duel clips come from the server.
         matchFound: ['match-found'],
-        oppMiss: [
-            'invoker-laugh', 'sniper-laugh', 'windranger-laugh', 'dark-willow-laugh',
-            'slark-laugh', 'slardar-laugh', 'hehehe', 'two-ez', 'easiest-money',
-            'brutal-savage-rekt', 'ehto-gg', 'look-at-it-go',
-        ],
-        duelWin: ['godlike', 'lakad-matataag', 'easiest-money', 'brutal-savage-rekt'],
-        lose: ['to-hell', 'sad-trombone', 'womp-womp', 'ehto-gg'],
-        draw: ['ceb'],
     };
 
     const cache = new Map();
     let current = null;
     let muted = localStorage.getItem(MUTE_KEY) === '1';
+    let volume = readVolume();
+
+    function readVolume() {
+        const v = parseFloat(localStorage.getItem(VOLUME_KEY));
+        return Number.isFinite(v) && v >= 0 && v <= 1 ? v : DEFAULT_VOLUME;
+    }
 
     function clip(name) {
         if (!cache.has(name)) {
@@ -93,13 +93,23 @@ const GameSounds = (() => {
 
     // play stops whatever is playing, so a game-over line cuts off a round sound.
     function play(event) {
-        if (muted) return;
+        if (muted || volume === 0) return;
         const name = pick(event);
-        if (!name) return;
+        if (name) start(name);
+    }
+
+    // Plays a clip by file name, as chosen by the server for a duel.
+    function playClip(name) {
+        if (muted || volume === 0) return;
+        if (typeof name !== 'string' || !/^[a-z0-9-]+$/.test(name)) return;
+        start(name);
+    }
+
+    function start(name) {
         stop();
         current = clip(name);
         current.currentTime = 0;
-        current.volume = VOLUME;
+        current.volume = volume;
         // Browsers block audio until the page has had a click or key press.
         current.play().catch(() => {});
     }
@@ -115,16 +125,40 @@ const GameSounds = (() => {
         muted = value;
         localStorage.setItem(MUTE_KEY, muted ? '1' : '0');
         if (muted) stop();
-        renderToggles();
+        // Unmuting at volume 0 would stay silent, so bring the volume back up.
+        if (!muted && volume === 0) setVolume(DEFAULT_VOLUME);
+        renderControls();
     }
 
-    function renderToggles() {
+    // value is 0..1. Moving the slider while muted turns sound back on.
+    function setVolume(value) {
+        volume = Math.min(Math.max(value, 0), 1);
+        localStorage.setItem(VOLUME_KEY, String(volume));
+        if (current) current.volume = volume;
+        if (volume > 0 && muted) {
+            muted = false;
+            localStorage.setItem(MUTE_KEY, '0');
+        }
+        if (volume === 0) stop();
+        renderControls();
+    }
+
+    function renderControls() {
+        const silent = muted || volume === 0;
+        const icon = silent ? 'volume_off' : volume < 0.5 ? 'volume_down' : 'volume_up';
         document.querySelectorAll('.sound-toggle').forEach(btn => {
-            btn.setAttribute('aria-pressed', String(!muted));
-            btn.title = muted ? 'Sound off — click to turn on' : 'Sound on — click to mute';
-            const icon = btn.querySelector('.material-icon');
-            if (icon) icon.textContent = muted ? 'volume_off' : 'volume_up';
-            btn.classList.toggle('muted', muted);
+            btn.setAttribute('aria-pressed', String(!silent));
+            btn.title = silent ? 'Sound off — click to turn on' : 'Sound on — click to mute';
+            const iconEl = btn.querySelector('.material-icon');
+            if (iconEl) iconEl.textContent = icon;
+            btn.classList.toggle('muted', silent);
+        });
+        document.querySelectorAll('.sound-volume').forEach(slider => {
+            const percent = Math.round((muted ? 0 : volume) * 100);
+            if (document.activeElement !== slider) slider.value = percent;
+            slider.style.setProperty('--fill', `${percent}%`);
+            slider.setAttribute('aria-valuetext', `${percent}%`);
+            slider.classList.toggle('muted', silent);
         });
     }
 
@@ -132,9 +166,12 @@ const GameSounds = (() => {
     // one step ahead as they come up, instead of fetching ~50 clips at once.
     function init(warmEvents = []) {
         document.querySelectorAll('.sound-toggle').forEach(btn => {
-            btn.addEventListener('click', () => setMuted(!muted));
+            btn.addEventListener('click', () => setMuted(!(muted || volume === 0)));
         });
-        renderToggles();
+        document.querySelectorAll('.sound-volume').forEach(slider => {
+            slider.addEventListener('input', () => setVolume(slider.value / 100));
+        });
+        renderControls();
         warmEvents.forEach(event => {
             const pool = EVENTS[event] || [];
             const next = pool.length === 1 ? pool[0] : readBag(event).left.find(n => pool.includes(n));
@@ -142,5 +179,8 @@ const GameSounds = (() => {
         });
     }
 
-    return { init, play, stop, setMuted, isMuted: () => muted, events: EVENTS };
+    return {
+        init, play, playClip, stop, setMuted, setVolume,
+        isMuted: () => muted, getVolume: () => volume, events: EVENTS,
+    };
 })();
